@@ -3,6 +3,7 @@ using System;
 namespace Kekchpek.DragonData
 {
     /// <summary>A read-write handle to a DragonData entry and its change notifications.</summary>
+    /// <remarks>Reads return the handle's default while the entry is absent. Call GetValue to create it before writing.</remarks>
     public readonly struct Mutable<T> where T : unmanaged
     {
         private readonly Subcontainer<T> _subcontainer;
@@ -36,20 +37,20 @@ namespace Kekchpek.DragonData
         public T Value
         {
             get => Subcontainer.Get(_dataName, in _defaultValue);
-            set => Subcontainer.Set(_dataName, in _defaultValue, in value, force: false);
+            set => Subcontainer.Set(_dataName, in value, force: false);
         }
 
         public static implicit operator Bindable<T>(Mutable<T> mutable)
             => new Bindable<T>(mutable._subcontainer, mutable._dataName, in mutable._defaultValue);
 
         /// <summary>Sets the value and notifies handlers if it changes.</summary>
-        public void Set(T value) => Subcontainer.Set(_dataName, in _defaultValue, in value, force: false);
+        public void Set(T value) => Subcontainer.Set(_dataName, in value, force: false);
 
         /// <summary>Sets the value and notifies handlers even if it compares equal.</summary>
-        public void ForceSet(T value) => Subcontainer.Set(_dataName, in _defaultValue, in value, force: true);
+        public void ForceSet(T value) => Subcontainer.Set(_dataName, in value, force: true);
 
         /// <summary>Copies the source's current value and follows subsequent changes.</summary>
-        public void Proxy(Bindable<T> source) => Subcontainer.Proxy(_dataName, in _defaultValue, source);
+        public void Proxy(Bindable<T> source) => Subcontainer.Proxy(_dataName, source);
 
         /// <summary>Stops following a proxied source and keeps the most recent value.</summary>
         public void StopProxying() => Subcontainer.StopProxying(_dataName);

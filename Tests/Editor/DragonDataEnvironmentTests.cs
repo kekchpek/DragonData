@@ -10,6 +10,8 @@ namespace Kekchpek.DragonData.Tests
 {
     public sealed class DragonDataEnvironmentTests
     {
+        private const string NoSaveContainer = "__NO_SAVE_CONTAINER__";
+
         private string directory;
         private DragonDataEnvironment environment;
 
@@ -35,7 +37,7 @@ namespace Kekchpek.DragonData.Tests
             environment.GetValue<bool>("Player", "visible").Set(true);
             for (var i = 0; i < 100; i++)
                 environment.GetValue<int>("Player", $"предмет-{i}").Set(i * 10);
-            var unreadDefault = environment.GetValue<int>("Player", "unread", 22);
+            environment.GetValue<int>("Player", "unread", 22);
             environment.Save("Player");
 
             var restored = new DragonDataEnvironment(directory);
@@ -47,19 +49,18 @@ namespace Kekchpek.DragonData.Tests
             Assert.That(restored.GetValue<bool>("Player", "visible").Value, Is.True);
             for (var i = 0; i < 100; i++)
                 Assert.That(restored.GetValue<int>("Player", $"предмет-{i}", -1).Value, Is.EqualTo(i * 10));
-            Assert.That(restored.GetValue<int>("Player", "unread", 33).Value, Is.EqualTo(33));
-            Assert.That(unreadDefault.Value, Is.EqualTo(22));
+            Assert.That(restored.TryGetValue<int>("Player", "unread", out var unreadDefault), Is.True);
+            Assert.That(unreadDefault, Is.EqualTo(22));
         }
 
         [Test]
         public void SaveAllAndOverridesRespectTheActiveSlotOfEachContainer()
         {
             var value = environment.GetValue<int>("Player", "coins", 10);
-            var absentInBackup = environment.GetValue<int>("Player", "local", 3);
             environment.GetValue<int>("Settings", "difficulty").Set(2);
             environment.Save("Player", "backup");
+            var absentInBackup = environment.GetValue<int>("Player", "local", 3);
             value.Value = 15;
-            Assert.That(absentInBackup.Value, Is.EqualTo(3));
             environment.SaveAll();
 
             Assert.That(Directory.GetFiles(directory, "*.ddsave"), Has.Length.EqualTo(3));
@@ -71,6 +72,8 @@ namespace Kekchpek.DragonData.Tests
             value.Bind(() => callbacks++, callImmediately: false);
             environment.Load("Player", "backup");
             Assert.That(value.Value, Is.EqualTo(10));
+            Assert.That(absentInBackup.Value, Is.EqualTo(3));
+            Assert.That(environment.TryGetValue<int>("Player", "local", out _), Is.False);
             Assert.That(environment.GetValue<int>("Player", "local", 9).Value, Is.EqualTo(9));
             Assert.That(callbacks, Is.Zero, "Loading replaces data without invoking change handlers.");
             value.Set(11);
@@ -82,6 +85,156 @@ namespace Kekchpek.DragonData.Tests
             environment.Load("Player", "backup");
             Assert.That(value.Value, Is.EqualTo(11));
             Assert.That(environment.GetValue<int>("Settings", "difficulty").Value, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void ContainerlessValuesShareTheReservedContainerWithinTheirEnvironment()
+        {
+            var name = "test-" + Guid.NewGuid().ToString("N");
+            var entry = environment.GetValue<int>(name, 7);
+            Bindable<int> reader = environment.GetValue<int>(name);
+            var named = environment.GetValue<int>("Player", name, 13);
+            var otherType = environment.GetValue<long>(name, 19L);
+            var shared = DragonData.GetValue<int>(name, 23);
+            Bindable<int> sharedReader = DragonData.GetValue<int>(name);
+
+            Assert.That(environment.TryGetValue<int>(NoSaveContainer, name, out var stored), Is.True);
+            Assert.That(stored, Is.EqualTo(7));
+            Assert.That(reader.Value, Is.EqualTo(7));
+            environment.GetValue<int>(NoSaveContainer, name).Set(11);
+            Assert.That(entry.Value, Is.EqualTo(11));
+            Assert.That(reader.Value, Is.EqualTo(11));
+            Assert.That(named.Value, Is.EqualTo(13));
+            Assert.That(otherType.Value, Is.EqualTo(19L));
+            Assert.That(sharedReader.Value, Is.EqualTo(23));
+            shared.Set(29);
+            Assert.That(sharedReader.Value, Is.EqualTo(29));
+            Assert.That(DragonData.GetValue<int>(NoSaveContainer, name).Value, Is.EqualTo(29));
+            Assert.That(entry.Value, Is.EqualTo(11));
+            Assert.That(DragonData.RemoveValue<int>(NoSaveContainer, name), Is.True);
+            Assert.That(environment.RemoveValue<int>(NoSaveContainer, name), Is.True);
+            Assert.That(environment.GetValue<int>(name).Value, Is.Zero);
+        }
+
+        [Test]
+        public void SaveOverloadsAndSaveAllSkipTheReservedContainer()
+        {
+            environment.GetValue<int>("score", 7);
+            environment.GetValue<int>("Player", "score", 13);
+
+            environment.Save(NoSaveContainer);
+            environment.Save(NoSaveContainer, "backup");
+            environment.SaveAll();
+
+            Assert.That(Directory.GetFiles(directory, "*.ddsave"),
+                Is.EquivalentTo(new[] { Path.Combine(directory, "Player_default.ddsave") }));
+            var restored = new DragonDataEnvironment(directory);
+            restored.Load("Player", "default");
+            Assert.That(restored.TryGetValue<int>("Player", "score", out var score), Is.True);
+            Assert.That(score, Is.EqualTo(13));
+        }
+
+        [Test]
+        public void ReservedContainerIgnoresAnExistingSaveFile()
+        {
+            var legacy = new Container();
+            var values = legacy.GetSubcontainer<int>();
+            values.EnsureValue("score", 99);
+            values.EnsureValue("disk-only", 42);
+            var storage = new SaveStorage(directory);
+            storage.Save(NoSaveContainer, "default", legacy.Save);
+            var path = Path.Combine(directory, $"{NoSaveContainer}_default.ddsave");
+            var originalBytes = File.ReadAllBytes(path);
+            var score = environment.GetValue<int>("score", 7);
+
+            environment.Load(NoSaveContainer, "default");
+            environment.Save(NoSaveContainer);
+            environment.Save(NoSaveContainer, "default");
+            environment.SaveAll();
+
+            Assert.That(score.Value, Is.EqualTo(7));
+            Assert.That(environment.TryGetValue<int>(NoSaveContainer, "disk-only", out _), Is.False);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(originalBytes));
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(2)]
+        public void RemovalCompactsValuesAndPersistsOnlyInTheSavedSlot(int removedIndex)
+        {
+            var names = new[] { "first", "middle", "last" };
+            for (var i = 0; i < names.Length; i++)
+                environment.GetValue("Player", names[i], i + 1);
+            var removedName = names[removedIndex];
+            environment.GetValue("Player", removedName, 10L);
+            environment.GetValue("Settings", removedName, 20);
+            environment.Save("Player", "backup");
+
+            Assert.That(environment.RemoveValue<int>("Player", removedName), Is.True);
+            Assert.That(environment.TryGetValue<long>("Player", removedName, out var otherType), Is.True);
+            Assert.That(otherType, Is.EqualTo(10L));
+            Assert.That(environment.TryGetValue<int>("Settings", removedName, out var otherContainer), Is.True);
+            Assert.That(otherContainer, Is.EqualTo(20));
+            environment.GetValue("Player", "new", 4);
+            environment.Save("Player");
+
+            var restored = new DragonDataEnvironment(directory);
+            restored.Load("Player", "default");
+            Assert.That(restored.TryGetValue<int>("Player", removedName, out _), Is.False);
+            for (var i = 0; i < names.Length; i++)
+            {
+                if (i == removedIndex)
+                    continue;
+                Assert.That(restored.TryGetValue<int>("Player", names[i], out var item), Is.True, names[i]);
+                Assert.That(item, Is.EqualTo(i + 1), names[i]);
+            }
+            Assert.That(restored.TryGetValue<int>("Player", "new", out var added), Is.True);
+            Assert.That(added, Is.EqualTo(4));
+
+            restored.Load("Player", "backup");
+            Assert.That(restored.TryGetValue<int>("Player", removedName, out var oldItem), Is.True);
+            Assert.That(oldItem, Is.EqualTo(removedIndex + 1));
+        }
+
+        [Test]
+        public void ProxyUpdatesCannotRecreateATargetDroppedByLoading()
+        {
+            var source = environment.GetValue("Player", "source", 7);
+            environment.Save("Player");
+            var target = environment.GetValue("Player", "target", 3);
+            target.Proxy(source);
+
+            environment.Load("Player", "default");
+            source.Set(8);
+            Assert.That(target.Value, Is.EqualTo(3));
+            Assert.That(environment.TryGetValue<int>("Player", "target", out _), Is.False);
+        }
+
+        [Test]
+        public void RemovalKeepsTheReverseIndexConsistentThroughGrowthAndLoad()
+        {
+            for (var index = 0; index < 8; index++)
+                environment.GetValue("Player", $"item-{index}", index);
+            Assert.That(environment.RemoveValue<int>("Player", "item-0"), Is.True);
+
+            for (var index = 8; index < 24; index++)
+                environment.GetValue("Player", $"item-{index}", index);
+            Assert.That(environment.RemoveValue<int>("Player", "item-7"), Is.True);
+            Assert.That(environment.RemoveValue<int>("Player", "item-8"), Is.True);
+            environment.Save("Player");
+
+            Assert.That(environment.RemoveValue<int>("Player", "item-1"), Is.True);
+            environment.Load("Player", "default");
+            Assert.That(environment.RemoveValue<int>("Player", "item-2"), Is.True);
+
+            var removed = new[] { 0, 2, 7, 8 };
+            for (var index = 0; index < 24; index++)
+            {
+                var exists = environment.TryGetValue<int>("Player", $"item-{index}", out var item);
+                Assert.That(exists, Is.EqualTo(Array.IndexOf(removed, index) < 0), $"item-{index}");
+                if (exists)
+                    Assert.That(item, Is.EqualTo(index));
+            }
         }
 
         [Test]
@@ -121,11 +274,8 @@ namespace Kekchpek.DragonData.Tests
         {
             var unlocked = environment.GetValue<bool>("Player", "unlocked");
             var score = environment.GetValue<int>("Player", "score", 27);
-            _ = score.Value;
             var valid = new Subcontainer<bool>();
-            var previous = false;
-            var next = true;
-            valid.Set("unlocked", in previous, in next, force: true);
+            valid.EnsureValue("unlocked", true);
 
             new SaveStorage(directory).Save("Player", "mismatch", stream =>
             {
@@ -225,8 +375,15 @@ namespace Kekchpek.DragonData.Tests
 
             Assert.That(local.Value, Is.EqualTo(1));
             Assert.That(shared.Value, Is.EqualTo(8));
+            Assert.That(DragonData.TryGetValue<int>(name, "score", out var sharedValue), Is.True);
+            Assert.That(sharedValue, Is.EqualTo(8));
+            Assert.That(DragonData.RemoveValue<int>(name, "score"), Is.True);
+            Assert.That(DragonData.TryGetValue<int>(name, "score", out _), Is.False);
+            Assert.That(local.Value, Is.EqualTo(1));
             Assert.Throws<ArgumentNullException>(() => environment.GetValue<int>(name, null));
             Assert.Throws<ArgumentNullException>(() => environment.SetConverter<int, long>(null));
+            Assert.That(environment.TryGetValue<int>("unknown", "score", out _), Is.False);
+            Assert.That(environment.RemoveValue<int>("unknown", "score"), Is.False);
             Assert.Throws<System.Collections.Generic.KeyNotFoundException>(() => environment.Save("unknown"));
         }
 

@@ -34,6 +34,7 @@ namespace Kekchpek.DragonData
 
         private readonly ComputedBinding computed;
         private Dictionary<string, int> indexes;
+        private string[] namesByIndex;
         private T[] values = Array.Empty<T>();
         private Dictionary<string, HandlersCollection<Action>> blindHandlers;
         private Dictionary<string, HandlersCollection<ChangeHandler<T>>> changeHandlers;
@@ -59,14 +60,49 @@ namespace Kekchpek.DragonData
         {
             if (computed != null)
                 return computed.Source.Evaluate();
-            var index = GetIndex(name, in defaultValue);
-            return values[index];
+            var index = FindIndex(name);
+            return index >= 0 ? values[index] : defaultValue;
         }
 
-        internal void Set(string name, in T defaultValue, in T value, bool force)
+        internal bool TryGetValue(string name, out T value)
         {
+            var index = FindIndex(name);
+            value = index >= 0 ? values[index] : default;
+            return index >= 0;
+        }
+
+        internal bool RemoveValue(string name)
+        {
+            var index = FindIndex(name);
+            if (index < 0)
+                return false;
+
+            var lastIndex = indexes.Count - 1;
+            if (index != lastIndex)
+            {
+                // Serialized values occupy the dense prefix of the array.
+                var names = GetNamesByIndex();
+                var lastName = names[lastIndex];
+                indexes[lastName] = index;
+                names[index] = lastName;
+                values[index] = values[lastIndex];
+            }
+            indexes.Remove(name);
+            values[lastIndex] = default;
+            if (namesByIndex != null)
+                namesByIndex[lastIndex] = null;
+
+            // Unbinding can call user code, so the stored data must already be consistent.
             StopProxying(name);
-            SetCore(name, in defaultValue, in value, force);
+            return true;
+        }
+
+        internal void Set(string name, in T value, bool force)
+        {
+            var index = RequireIndex(name);
+            if (StopProxying(name))
+                index = RequireIndex(name);
+            SetCore(name, index, in value, force);
         }
 
         internal void Bind(string name, in T defaultValue, Action handler, bool callImmediately)
@@ -151,17 +187,18 @@ namespace Kekchpek.DragonData
                 observers[name] = remaining;
         }
 
-        internal void Proxy(string name, in T defaultValue, Bindable<T> source)
+        internal void Proxy(string name, Bindable<T> source)
         {
+            RequireIndex(name);
             ValidateSource(name, source);
-            if (proxies != null && proxies.ContainsKey(name))
+            if (StopProxying(name))
             {
-                StopProxying(name);
+                RequireIndex(name);
                 ValidateSource(name, source);
             }
 
             proxies ??= new Dictionary<string, ProxyBinding>(StringComparer.Ordinal);
-            var binding = new ProxyBinding(this, name, in defaultValue, source);
+            var binding = new ProxyBinding(this, name, source);
             proxies.Add(name, binding);
             try
             {
@@ -192,12 +229,12 @@ namespace Kekchpek.DragonData
                 throw new InvalidOperationException("A DragonData value cannot proxy itself or form a proxy cycle.");
         }
 
-        internal void StopProxying(string name)
+        internal bool StopProxying(string name)
         {
-            if (proxies == null || !proxies.TryGetValue(name, out var proxy))
-                return;
-            proxies.Remove(name);
+            if (proxies == null || !proxies.Remove(name, out var proxy))
+                return false;
             proxy.Source.Unbind(proxy.Handler);
+            return true;
         }
 
         internal override void Write(BinaryWriter writer)
@@ -254,6 +291,7 @@ namespace Kekchpek.DragonData
         {
             var typed = (Subcontainer<T>)replacement;
             indexes = typed?.indexes;
+            namesByIndex = typed?.namesByIndex;
             values = typed?.values ?? Array.Empty<T>();
         }
 
@@ -266,7 +304,7 @@ namespace Kekchpek.DragonData
             {
                 if (indexes != null && indexes.ContainsKey(pair.Key))
                     throw new InvalidDataException($"Multiple DragonData values map to '{typeof(T).FullName}/{pair.Key}'.");
-                GetIndex(pair.Key, in typed.values[pair.Value]);
+                EnsureValue(pair.Key, in typed.values[pair.Value]);
             }
         }
 
@@ -284,22 +322,50 @@ namespace Kekchpek.DragonData
             return converted;
         }
 
-        private int GetIndex(string name, in T defaultValue)
+        internal void EnsureValue(string name, in T defaultValue)
         {
             indexes ??= new Dictionary<string, int>(StringComparer.Ordinal);
-            if (indexes.TryGetValue(name, out var index))
-                return index;
-            index = indexes.Count;
+            if (indexes.ContainsKey(name))
+                return;
+            var index = indexes.Count;
             if (index == values.Length)
-                Array.Resize(ref values, index == 0 ? 4 : checked(index * 2));
+            {
+                var capacity = index == 0 ? 4 : checked(index * 2);
+                if (namesByIndex != null)
+                    Array.Resize(ref namesByIndex, capacity);
+                Array.Resize(ref values, capacity);
+            }
             indexes.Add(name, index);
             values[index] = defaultValue;
+            if (namesByIndex != null)
+                namesByIndex[index] = name;
+        }
+
+        private int FindIndex(string name) => indexes != null && indexes.TryGetValue(name, out var index) ? index : -1;
+
+        private int RequireIndex(string name)
+        {
+            var index = FindIndex(name);
+            if (index < 0)
+                throw new InvalidOperationException($"DragonData entry '{name}' is absent. Use GetValue to create it.");
             return index;
         }
 
-        private void SetCore(string name, in T defaultValue, in T value, bool force)
+        private string[] GetNamesByIndex()
         {
-            var index = GetIndex(name, in defaultValue);
+            if (namesByIndex != null)
+                return namesByIndex;
+
+            // Only removal from inside the array needs the reverse mapping.
+            var names = new string[values.Length];
+            foreach (var pair in indexes)
+                names[pair.Value] = pair.Key;
+            namesByIndex = names;
+            return names;
+        }
+
+        private void SetCore(string name, int index, in T value, bool force)
+        {
             var previous = values[index];
             if (!force && ValueComparer.Equals(previous, value))
                 return;
@@ -452,23 +518,24 @@ namespace Kekchpek.DragonData
         {
             private readonly Subcontainer<T> target;
             private readonly string name;
-            private readonly T defaultValue;
             internal readonly Bindable<T> Source;
             internal readonly ChangeHandler<T> Handler;
 
-            internal ProxyBinding(Subcontainer<T> target, string name, in T defaultValue, Bindable<T> source)
+            internal ProxyBinding(Subcontainer<T> target, string name, Bindable<T> source)
             {
                 this.target = target;
                 this.name = name;
-                this.defaultValue = defaultValue;
                 Source = source;
                 Handler = Apply;
             }
 
             internal void Apply(T value)
             {
-                if (target.proxies.TryGetValue(name, out var active) && ReferenceEquals(active, this))
-                    target.SetCore(name, in defaultValue, in value, force: true);
+                if (!target.proxies.TryGetValue(name, out var active) || !ReferenceEquals(active, this))
+                    return;
+                var index = target.FindIndex(name);
+                if (index >= 0)
+                    target.SetCore(name, index, in value, force: true);
             }
         }
     }

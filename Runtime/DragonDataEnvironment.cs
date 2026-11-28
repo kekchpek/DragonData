@@ -9,10 +9,13 @@ namespace Kekchpek.DragonData
     /// <summary>Owns a set of DragonData containers and their save files.</summary>
     public sealed class DragonDataEnvironment
     {
+        private const string NoSaveContainerName = "__NO_SAVE_CONTAINER__";
+
         private readonly Dictionary<string, Container> containers = new Dictionary<string, Container>(StringComparer.Ordinal);
         private readonly Dictionary<string, Func<Subcontainer>> factories = new Dictionary<string, Func<Subcontainer>>(StringComparer.Ordinal);
         private readonly Dictionary<Type, Func<Subcontainer, Subcontainer>> converters = new Dictionary<Type, Func<Subcontainer, Subcontainer>>();
         private readonly SaveStorage storage;
+        private Dictionary<string, Func<IHyperList>> listFactories;
 
         public DragonDataEnvironment() : this(SaveStorage.DefaultDirectory) { }
 
@@ -21,23 +24,53 @@ namespace Kekchpek.DragonData
             storage = new SaveStorage(saveDirectory);
         }
 
+        /// <summary>Gets an in-memory handle and initializes a missing entry to the type's default.</summary>
+        public Mutable<T> GetValue<T>(string dataName) where T : unmanaged
+            => GetValue<T>(NoSaveContainerName, dataName, default);
+
+        /// <summary>Gets an in-memory handle and initializes a missing entry to <paramref name="defaultValue"/>.</summary>
+        public Mutable<T> GetValue<T>(string dataName, T defaultValue) where T : unmanaged
+            => GetValue(NoSaveContainerName, dataName, defaultValue);
+
+        /// <summary>Gets a handle and initializes a missing entry to the type's default.</summary>
         public Mutable<T> GetValue<T>(string containerName, string dataName) where T : unmanaged
             => GetValue<T>(containerName, dataName, default);
 
+        /// <summary>Gets a handle and initializes a missing entry to <paramref name="defaultValue"/>.</summary>
         public Mutable<T> GetValue<T>(string containerName, string dataName, T defaultValue) where T : unmanaged
         {
-            if (dataName == null)
-                throw new ArgumentNullException(nameof(dataName));
-            if (containerName == null)
-                throw new ArgumentNullException(nameof(containerName));
-            if (!containers.TryGetValue(containerName, out var container))
-            {
-                SaveStorage.ValidateName(containerName, nameof(containerName));
-                container = new Container();
-                containers.Add(containerName, container);
-            }
+            ValidateEntryNames(containerName, dataName, nameof(dataName));
+            var container = GetOrCreateContainer(containerName);
             RegisterFactory<T>();
-            return new Mutable<T>(container.GetSubcontainer<T>(), dataName, in defaultValue);
+            var subcontainer = container.GetSubcontainer<T>();
+            subcontainer.EnsureValue(dataName, in defaultValue);
+            return new Mutable<T>(subcontainer, dataName, in defaultValue);
+        }
+
+        /// <summary>Gets the stored value of an existing entry. Returns false when the entry is absent.</summary>
+        public bool TryGetValue<T>(string containerName, string dataName, out T value) where T : unmanaged
+        {
+            var subcontainer = FindSubcontainer<T>(containerName, dataName);
+            if (subcontainer != null)
+                return subcontainer.TryGetValue(dataName, out value);
+            value = default;
+            return false;
+        }
+
+        /// <summary>Removes an existing entry from memory and returns whether it was present.</summary>
+        /// <remarks>Call Save to persist the removal. Call GetValue to create the entry again.</remarks>
+        public bool RemoveValue<T>(string containerName, string dataName) where T : unmanaged
+            => FindSubcontainer<T>(containerName, dataName)?.RemoveValue(dataName) == true;
+
+        /// <summary>Gets the shared list for this container, element type and name, creating it empty if needed.</summary>
+        /// <remarks>Loading the container replaces the list contents in place.</remarks>
+        public HyperList<T> GetList<T>(string containerName, string listName) where T : unmanaged
+        {
+            ValidateEntryNames(containerName, listName, nameof(listName));
+            var container = GetOrCreateContainer(containerName);
+            listFactories ??= new Dictionary<string, Func<IHyperList>>(StringComparer.Ordinal);
+            RegisterFactory(listFactories, ListFactory<T>.Name, ListFactory<T>.Create);
+            return container.GetList<T>(listName);
         }
 
         public void SetConverter<T1, T2>(Func<T1, T2> converter) where T1 : unmanaged where T2 : unmanaged
@@ -52,6 +85,9 @@ namespace Kekchpek.DragonData
 
         public void Load(string containerName, string saveName)
         {
+            if (containerName == NoSaveContainerName)
+                return;
+
             SaveStorage.ValidateName(containerName, nameof(containerName));
             SaveStorage.ValidateName(saveName, nameof(saveName));
             var existing = containers.TryGetValue(containerName, out var container);
@@ -69,12 +105,18 @@ namespace Kekchpek.DragonData
 
         public void Save(string containerName)
         {
+            if (containerName == NoSaveContainerName)
+                return;
+
             var container = FindContainer(containerName);
             storage.Save(containerName, container.SaveName, container.Save);
         }
 
         public void Save(string containerName, string overrideSaveName)
         {
+            if (containerName == NoSaveContainerName)
+                return;
+
             var container = FindContainer(containerName);
             storage.Save(containerName, overrideSaveName, container.Save);
         }
@@ -82,7 +124,8 @@ namespace Kekchpek.DragonData
         public void SaveAll()
         {
             foreach (var pair in containers)
-                storage.Save(pair.Key, pair.Value.SaveName, pair.Value.Save);
+                if (pair.Key != NoSaveContainerName)
+                    storage.Save(pair.Key, pair.Value.SaveName, pair.Value.Save);
         }
 
         internal Subcontainer CreateSubcontainer(TypeMetadata metadata)
@@ -94,13 +137,28 @@ namespace Kekchpek.DragonData
             }
             else
             {
-                var type = ResolveType(metadata.TypeName);
-                if (type == null || !type.IsValueType || !UnsafeUtility.IsUnmanaged(type))
-                    throw new InvalidDataException($"DragonData type '{metadata.TypeName}' is unavailable.");
+                var type = RequirePersistedType(metadata.TypeName);
                 result = (Subcontainer)Activator.CreateInstance(typeof(Subcontainer<>).MakeGenericType(type));
             }
             if (!result.Metadata.Matches(metadata))
                 throw new InvalidDataException($"Saved metadata does not match DragonData type '{metadata.TypeName}'.");
+            return result;
+        }
+
+        internal IHyperList CreateHyperList(TypeMetadata metadata)
+        {
+            IHyperList result;
+            if (listFactories != null && listFactories.TryGetValue(metadata.TypeName, out var factory))
+            {
+                result = factory();
+            }
+            else
+            {
+                var type = RequirePersistedType(metadata.TypeName);
+                result = (IHyperList)Activator.CreateInstance(typeof(HyperList<>).MakeGenericType(type));
+            }
+            if (!result.Metadata.Matches(metadata))
+                throw new InvalidDataException($"Saved metadata does not match DragonData list element type '{metadata.TypeName}'.");
             return result;
         }
 
@@ -112,17 +170,31 @@ namespace Kekchpek.DragonData
         }
 
         private void RegisterFactory<T>() where T : unmanaged
+            => RegisterFactory(factories, Factory<T>.Name, Factory<T>.Create);
+
+        private static void RegisterFactory<TStorage>(Dictionary<string, Func<TStorage>> registered, string name,
+            Func<TStorage> create)
         {
-            var name = Factory<T>.Name;
-            if (factories.TryGetValue(name, out var factory))
+            if (registered.TryGetValue(name, out var factory))
             {
-                if (factory != Factory<T>.Create)
+                if (factory != create)
                     throw new InvalidOperationException($"Multiple DragonData types have the full name '{name}'.");
             }
             else
             {
-                factories.Add(name, Factory<T>.Create);
+                registered.Add(name, create);
             }
+        }
+
+        private Container GetOrCreateContainer(string containerName)
+        {
+            if (!containers.TryGetValue(containerName, out var container))
+            {
+                SaveStorage.ValidateName(containerName, nameof(containerName));
+                container = new Container();
+                containers.Add(containerName, container);
+            }
+            return container;
         }
 
         private Container FindContainer(string name)
@@ -131,6 +203,31 @@ namespace Kekchpek.DragonData
             if (!containers.TryGetValue(name, out var container))
                 throw new KeyNotFoundException($"DragonData container '{name}' does not exist.");
             return container;
+        }
+
+        private Subcontainer<T> FindSubcontainer<T>(string containerName, string dataName) where T : unmanaged
+        {
+            ValidateEntryNames(containerName, dataName, nameof(dataName));
+            if (containers.TryGetValue(containerName, out var container))
+                return container.FindSubcontainer<T>();
+            SaveStorage.ValidateName(containerName, nameof(containerName));
+            return null;
+        }
+
+        private static void ValidateEntryNames(string containerName, string name, string nameParameter)
+        {
+            if (name == null)
+                throw new ArgumentNullException(nameParameter);
+            if (containerName == null)
+                throw new ArgumentNullException(nameof(containerName));
+        }
+
+        private static Type RequirePersistedType(string name)
+        {
+            var type = ResolveType(name);
+            if (type == null || !type.IsValueType || !UnsafeUtility.IsUnmanaged(type))
+                throw new InvalidDataException($"DragonData type '{name}' is unavailable.");
+            return type;
         }
 
         private static Type ResolveType(string name)
@@ -152,6 +249,12 @@ namespace Kekchpek.DragonData
         {
             internal static readonly string Name = typeof(T).FullName;
             internal static readonly Func<Subcontainer> Create = () => new Subcontainer<T>();
+        }
+
+        private static class ListFactory<T> where T : unmanaged
+        {
+            internal static readonly string Name = typeof(T).FullName;
+            internal static readonly Func<IHyperList> Create = () => new HyperList<T>();
         }
     }
 }

@@ -14,11 +14,33 @@ namespace Kekchpek.DragonData
             static Shared() { }
         }
 
+        /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string)"/>
+        public static Mutable<T> GetValue<T>(string dataName) where T : unmanaged
+            => Environment.GetValue<T>(dataName);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string, T)"/>
+        public static Mutable<T> GetValue<T>(string dataName, T defaultValue) where T : unmanaged
+            => Environment.GetValue(dataName, defaultValue);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string, string)"/>
         public static Mutable<T> GetValue<T>(string containerName, string dataName) where T : unmanaged
             => Environment.GetValue<T>(containerName, dataName);
 
+        /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string, string, T)"/>
         public static Mutable<T> GetValue<T>(string containerName, string dataName, T defaultValue) where T : unmanaged
             => Environment.GetValue(containerName, dataName, defaultValue);
+
+        /// <inheritdoc cref="DragonDataEnvironment.TryGetValue{T}"/>
+        public static bool TryGetValue<T>(string containerName, string dataName, out T value) where T : unmanaged
+            => Environment.TryGetValue(containerName, dataName, out value);
+
+        /// <inheritdoc cref="DragonDataEnvironment.RemoveValue{T}"/>
+        public static bool RemoveValue<T>(string containerName, string dataName) where T : unmanaged
+            => Environment.RemoveValue<T>(containerName, dataName);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetList{T}"/>
+        public static HyperList<T> GetList<T>(string containerName, string listName) where T : unmanaged
+            => Environment.GetList<T>(containerName, listName);
 
         public static void SetConverter<T1, T2>(Func<T1, T2> converter) where T1 : unmanaged where T2 : unmanaged
             => Environment.SetConverter(converter);

@@ -9,6 +9,7 @@ namespace Kekchpek.DragonData
     public delegate void RefChangeHandler<T>(in T value) where T : unmanaged;
 
     /// <summary>A read-only handle to a DragonData entry and its change notifications.</summary>
+    /// <remarks>Reads return the handle's default while the entry is absent.</remarks>
     public readonly struct Bindable<T> where T : unmanaged
     {
         private readonly Subcontainer<T> _subcontainer;

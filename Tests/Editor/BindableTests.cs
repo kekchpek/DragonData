@@ -8,15 +8,17 @@ namespace Kekchpek.DragonData.Tests
     public class BindableTests
     {
         [Test]
-        public void FirstAccessSetsTheDefaultAndAllCopiesShareTheEntry()
+        public void FirstGetValueSetsTheDefaultAndAllCopiesShareTheEntry()
         {
             var data = new DragonDataEnvironment(Path.GetTempPath());
             var first = data.GetValue("game", "score", 3);
+            Assert.That(data.TryGetValue<int>("game", "score", out var stored), Is.True);
+            Assert.That(stored, Is.EqualTo(3));
             var second = data.GetValue("game", "score", 7);
             Bindable<int> reader = first;
 
-            Assert.That(second.Value, Is.EqualTo(7));
-            Assert.That(reader.Value, Is.EqualTo(7));
+            Assert.That(second.Value, Is.EqualTo(3));
+            Assert.That(reader.Value, Is.EqualTo(3));
             data.GetValue<int>("game", "score").Set(10);
             Assert.That(first.Value, Is.EqualTo(10));
             Assert.That(reader.Value, Is.EqualTo(10));
@@ -35,6 +37,41 @@ namespace Kekchpek.DragonData.Tests
                 Does.Contain("GetValue"));
             Assert.That(Assert.Throws<InvalidOperationException>(() => _ = bindable.Value).Message,
                 Does.Contain("GetValue"));
+        }
+
+        [Test]
+        public void RemovedHandlesReadTheirDefaultsAndCanWriteAfterGetValueRecreatesTheEntry()
+        {
+            var data = new DragonDataEnvironment(Path.GetTempPath());
+            var first = data.GetValue("game", "score", 3);
+            var second = data.GetValue("game", "score", 7);
+            var source = data.GetValue("other", "source", 2);
+            Bindable<int> reader = second;
+            var computed = first.ConvertTo(value => value * 2);
+            first.Set(20);
+            var notifications = new List<(int Previous, int Current)>();
+            first.Bind((previous, current) => notifications.Add((previous, current)));
+
+            Assert.That(data.RemoveValue<int>("game", "score"), Is.True);
+            Assert.That(first.Value, Is.EqualTo(3));
+            Assert.That(reader.Value, Is.EqualTo(7));
+            Assert.That(computed.Value, Is.EqualTo(6));
+            Assert.That(Assert.Throws<InvalidOperationException>(() => first.Set(25)).Message,
+                Does.Contain("GetValue"));
+            Assert.Throws<InvalidOperationException>(() => first.Value = 25);
+            Assert.Throws<InvalidOperationException>(() => first.ForceSet(25));
+            Assert.Throws<InvalidOperationException>(() => first.Proxy(source));
+            Assert.That(data.TryGetValue<int>("game", "score", out _), Is.False);
+            Assert.That(data.RemoveValue<int>("game", "score"), Is.False);
+            Assert.That(notifications, Is.Empty);
+
+            data.GetValue("game", "score", 11);
+            Assert.That(first.Value, Is.EqualTo(11));
+            Assert.That(reader.Value, Is.EqualTo(11));
+            Assert.That(notifications, Is.Empty);
+            first.Set(25);
+            Assert.That(reader.Value, Is.EqualTo(25));
+            Assert.That(notifications, Is.EqualTo(new[] { (11, 25) }));
         }
 
         [Test]
@@ -187,6 +224,52 @@ namespace Kekchpek.DragonData.Tests
             source.Value = 11;
             Assert.That(values, Is.EqualTo(new[] { 7, 8, 8, 9, 9, 10 }));
             Assert.That(destination.Value, Is.EqualTo(10));
+        }
+
+        [Test]
+        public void RemovingAProxyTargetUpdatesStorageBeforeUnbindingAndStopsSourceUpdates()
+        {
+            var data = new DragonDataEnvironment(Path.GetTempPath());
+            var target = data.GetValue("game", "target", 3);
+            var source = data.GetValue("game", "source", 7);
+            var cleared = 0;
+            source.OnSubscriptionsCleared += () =>
+            {
+                Assert.That(data.TryGetValue<int>("game", "target", out _), Is.False);
+                Assert.That(source.Value, Is.EqualTo(7));
+                cleared++;
+            };
+            target.Proxy(source);
+
+            Assert.That(data.RemoveValue<int>("game", "target"), Is.True);
+            Assert.That(cleared, Is.EqualTo(1));
+            source.Set(8);
+            Assert.That(data.TryGetValue<int>("game", "target", out _), Is.False);
+            Assert.That(target.Value, Is.EqualTo(3));
+            data.GetValue("game", "target", 11);
+            source.Set(9);
+            Assert.That(target.Value, Is.EqualTo(11));
+        }
+
+        [Test]
+        public void AnExplicitWriteUsesTheIndexAfterAProxyUnbindCallbackCompactsTheArray()
+        {
+            var data = new DragonDataEnvironment(Path.GetTempPath());
+            data.GetValue("game", "first", 1);
+            var target = data.GetValue("game", "target", 2);
+            var source = data.GetValue("other", "source", 3);
+            source.OnSubscriptionsCleared += () =>
+            {
+                Assert.That(data.RemoveValue<int>("game", "first"), Is.True);
+                data.GetValue("game", "new", 4);
+            };
+            target.Proxy(source);
+
+            target.Set(5);
+
+            Assert.That(target.Value, Is.EqualTo(5));
+            Assert.That(data.TryGetValue<int>("game", "new", out var added), Is.True);
+            Assert.That(added, Is.EqualTo(4));
         }
 
         [Test]
