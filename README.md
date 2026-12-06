@@ -4,7 +4,13 @@ DragonData stores application data in named Unity containers and provides typed 
 
 ## Install
 
-In Unity 6.2 or later, open **Window → Package Manager**, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.4.0` to install the 0.4.0 release.
+DragonData requires Unity 6.2 or later. Run this command from your Unity project folder using the OpenUPM CLI. [OpenUPM CLI setup](https://openupm.com/docs/getting-started-cli.html)
+
+```sh
+openupm add com.kekchpek.dragon-data
+```
+
+You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.4.1`.
 
 ## Changes in 0.4.0
 
@@ -161,4 +167,4 @@ DragonData.Load("Player", "default");
 
 ## Run tests
 
-Open the development project and run **EditMode** tests in Unity Test Runner. A separate Unity project needs Unity Test Framework and the package name `com.kekchpek.dragon-data` in the `testables` array of its `Packages/manifest.json` to run tests from an installed Git package.
+Open the development project and run **EditMode** tests in Unity Test Runner. To run tests from a package installed through OpenUPM or Git, add Unity Test Framework and include `com.kekchpek.dragon-data` in the `testables` array of the project's `Packages/manifest.json`.
