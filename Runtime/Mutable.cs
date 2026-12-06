@@ -3,7 +3,7 @@ using System;
 namespace Kekchpek.DragonData
 {
     /// <summary>A read-write handle to a DragonData entry and its change notifications.</summary>
-    /// <remarks>Reads return the handle's default while the entry is absent. Call GetValue to create it before writing.</remarks>
+    /// <remarks>Reads return the handle's default while the entry is absent. Call GetValue or GetReferenceValue to create it before writing.</remarks>
     public readonly struct Mutable<T>
     {
         private readonly Subcontainer<T> _subcontainer;
@@ -18,7 +18,7 @@ namespace Kekchpek.DragonData
         }
 
         private Subcontainer<T> Subcontainer => _subcontainer ?? throw new InvalidOperationException(
-            "Get a DragonData handle through GetValue before using it.");
+            "Get a DragonData handle through GetValue or GetReferenceValue before using it.");
 
         /// <summary>Runs after a change handler is bound to this entry.</summary>
         public event Action OnAnySubscription

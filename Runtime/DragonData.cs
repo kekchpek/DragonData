@@ -15,20 +15,29 @@ namespace Kekchpek.DragonData
         }
 
         /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string)"/>
-        public static Mutable<T> GetValue<T>(string dataName)
+        public static Mutable<T> GetValue<T>(string dataName) where T : unmanaged
             => Environment.GetValue<T>(dataName);
 
         /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string, T)"/>
-        public static Mutable<T> GetValue<T>(string dataName, T defaultValue)
+        public static Mutable<T> GetValue<T>(string dataName, T defaultValue) where T : unmanaged
             => Environment.GetValue(dataName, defaultValue);
 
         /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string, string)"/>
-        public static Mutable<T> GetValue<T>(string containerName, string dataName)
+        public static Mutable<T> GetValue<T>(string containerName, string dataName) where T : unmanaged
             => Environment.GetValue<T>(containerName, dataName);
 
         /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string, string, T)"/>
-        public static Mutable<T> GetValue<T>(string containerName, string dataName, T defaultValue)
+        public static Mutable<T> GetValue<T>(string containerName, string dataName, T defaultValue) where T : unmanaged
             => Environment.GetValue(containerName, dataName, defaultValue);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetReferenceValue{T}(string, T)"/>
+        public static Mutable<T> GetReferenceValue<T>(string dataName, T defaultValue = null) where T : class
+            => Environment.GetReferenceValue(dataName, defaultValue);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetReferenceValue{T}(string, string, T)"/>
+        public static Mutable<T> GetReferenceValue<T>(string containerName, string dataName, T defaultValue = null)
+            where T : class, ISaveableObject, new()
+            => Environment.GetReferenceValue(containerName, dataName, defaultValue);
 
         /// <inheritdoc cref="DragonDataEnvironment.TryGetValue{T}"/>
         public static bool TryGetValue<T>(string containerName, string dataName, out T value)

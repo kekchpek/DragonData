@@ -4,7 +4,12 @@ DragonData stores application data in named Unity containers and provides typed 
 
 ## Install
 
-In Unity 6.2 or later, open **Window → Package Manager**, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.3.0` to install the 0.3.0 release.
+In Unity 6.2 or later, open **Window → Package Manager**, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.4.0` to install the 0.4.0 release.
+
+## Changes in 0.4.0
+
+- Use `GetReferenceValue<T>` for class bindings. Replace `GetValue<T>` calls that use reference types when upgrading from 0.3.0.
+- The compiler checks that a class stored in a named container implements `ISaveableObject` and has a public parameterless constructor. Saves from 0.3.0 work with the new API.
 
 ## Changes in 0.3.0
 
@@ -21,7 +26,7 @@ The package reads the scalar-only save format from 0.1.0. Container saves that i
 
 ## Read, write, and observe
 
-`GetValue<T>` returns a `Mutable<T>` and immediately creates a missing entry with the supplied default. Omitting the default uses `default(T)`. Calls for an existing key return a handle to its current value. Handles to the same entry share its value, and a mutable handle converts implicitly to a read-only `Bindable<T>`. Saving a persistent container includes newly created entries with their initial values.
+`GetValue<T>` accepts `unmanaged` types, and `GetReferenceValue<T>` accepts reference types. Both return a `Mutable<T>` and immediately create a missing entry with the supplied default. Omitting the default uses `default(T)`. Calls for an existing key return a handle to its current value. Handles to the same entry share its value, and a mutable handle converts implicitly to a read-only `Bindable<T>`. Saving a persistent container includes newly created entries with their initial values.
 
 ```csharp
 using Kekchpek.DragonData;
@@ -46,25 +51,27 @@ Use `Bind` and `Unbind` with an `Action`, a `ChangeHandler<T>` or `Action<T>`, a
 
 ## Runtime-only values
 
-Use `GetValue<T>(dataName)` or `GetValue<T>(dataName, defaultValue)` on `DragonData` or `DragonDataEnvironment` for values stored only in memory. These overloads accept reference types and `unmanaged` values. Use `GetValue<string>(dataName, defaultValue: "text")` to pass an initial string explicitly. The overloads use the reserved container `__NO_SAVE_CONTAINER__`. Calls for the same type and data name share an entry within the environment, including calls that pass the reserved name explicitly.
+Use `GetValue<T>(dataName)` for `unmanaged` types or `GetReferenceValue<T>(dataName)` for reference types, with an optional initial value. Both methods use the reserved container `__NO_SAVE_CONTAINER__`. Calls for the same type and data name share an entry within the environment.
 
 ```csharp
 var selectedSlot = DragonData.GetValue<int>("SelectedSlot", -1);
 Bindable<int> selection = selectedSlot;
 selectedSlot.Value = 2;
+
+var windowTitle = DragonData.GetReferenceValue<string>("WindowTitle", "Shop");
 ```
 
 `Save`, `SaveAll` and `Load` skip the reserved container and never access disk for it. To check or remove a runtime-only entry, pass `__NO_SAVE_CONTAINER__` to `TryGetValue<T>` or `RemoveValue<T>`.
 
 ## Save class instances
 
-Use a concrete class that implements `ISaveableObject` and has a public parameterless constructor. Each non-null value must be an instance of the declared type `T`. DragonData supports `null`, including as the initial value when you omit the default.
+Call `GetReferenceValue<T>(containerName, dataName)` with a concrete class that implements `ISaveableObject` and has a public parameterless constructor. Specify the type argument when omitting the initial value. Each non-null value must be an instance of the declared type `T`. DragonData supports `null`, including as the initial value when you omit the default.
 
 ```csharp
 using System.IO;
 using Kekchpek.DragonData;
 
-var progress = DragonData.GetValue("Player", "Progress", new PlayerProgress());
+var progress = DragonData.GetReferenceValue<PlayerProgress>("Player", "Progress");
 DragonData.Load("Player", "default");
 progress.Value ??= new PlayerProgress();
 progress.Value.Level++;
@@ -81,7 +88,7 @@ public sealed class PlayerProgress : ISaveableObject
 
 `Save` reads each object's current state. To notify bindings after changing an object's fields, call `ForceSet` with that object. The class defines its own binary layout and can write a version field to support schema changes. Read the entire record in `Load`. Use the supplied reader or writer only during the call and leave it open.
 
-A successful `Load` creates fresh non-null instances and makes them available through existing handles. Read the handle again after loading to get the new instance. On IL2CPP, call `GetValue<T>` in a named container for each persisted class before loading, and preserve its public parameterless constructor with `UnityEngine.Scripting.Preserve` or `link.xml` if managed stripping would remove it.
+A successful `Load` creates fresh non-null instances and makes them available through existing handles. Read the handle again after loading to get the new instance. On IL2CPP, call `GetReferenceValue<T>` in a named container for each persisted class before loading. The `new()` constraint lets Unity preserve the parameterless constructor when it is used only during loading.
 
 ## Check or remove an entry
 
@@ -92,7 +99,7 @@ if (DragonData.RemoveValue<int>("Player", "Coins"))
     DragonData.Save("Player");
 ```
 
-Removal detaches the proxy targeting the removed key, if present. For change handlers, removal is silent. These handlers are associated with the key and receive notifications on subsequent value changes after the key is recreated. A handle whose key is missing after removal or load reads its own default. Assigning `Value`, calling `Set` or `ForceSet`, and starting `Proxy` require an existing entry and throw `InvalidOperationException` while the key is absent. Call `GetValue<T>` again to recreate it and resume writing through existing handles.
+Removal detaches the proxy targeting the removed key, if present. For change handlers, removal is silent. These handlers are associated with the key and receive notifications on subsequent value changes after the key is recreated. A handle whose key is missing after removal or load reads its own default. Assigning `Value`, calling `Set` or `ForceSet`, and starting `Proxy` require an existing entry and throw `InvalidOperationException` while the key is absent. Call `GetValue<T>` or `GetReferenceValue<T>` again to recreate it and resume writing through existing handles.
 
 ## Lists
 
@@ -129,7 +136,7 @@ When mixing mutable and read-only inputs in a three- or four-source call, pass t
 
 A new persistent container uses the `default` slot. `Save(containerName)` writes that container to its active slot, `Save(containerName, overrideSaveName)` exports a copy under another name, and `SaveAll()` writes each persistent container to its active slot. The default directory is `Application.persistentDataPath/GameSaves`, with files named `ContainerName_SaveName.ddsave`. Use `new DragonDataEnvironment(saveDirectory)` for an isolated set of containers and a custom save directory.
 
-`Load(containerName, saveName)` replaces the container contents and selects the slot after a successful read. Acquire any missing entries you need to write with `GetValue<T>` after loading. Refresh any views after loading, since change handlers run on writes and proxy updates. Proxies apply source updates while their targets exist. Missing files are treated as a no-op. Checksum, layout, or migration failures log an error and restore the previous data and active slot. Save errors propagate to the caller.
+`Load(containerName, saveName)` replaces the container contents and selects the slot after a successful read. Acquire any missing entries you need to write with `GetValue<T>` or `GetReferenceValue<T>` after loading. Refresh any views after loading, since change handlers run on writes and proxy updates. Proxies apply source updates while their targets exist. Missing files are treated as a no-op. Checksum, layout, or migration failures log an error and restore the previous data and active slot. Save errors propagate to the caller.
 
 Each file ends with a SHA-256 checksum. DragonData writes and verifies a temporary file in the same directory before replacing the destination.
 

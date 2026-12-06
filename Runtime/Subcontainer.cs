@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
-using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine.Scripting;
 
 namespace Kekchpek.DragonData
@@ -291,7 +290,7 @@ namespace Kekchpek.DragonData
         {
             var index = FindIndex(name);
             if (index < 0)
-                throw new InvalidOperationException($"DragonData entry '{name}' is absent. Use GetValue to create it.");
+                throw new InvalidOperationException($"DragonData entry '{name}' is absent. Use GetValue or GetReferenceValue to create it.");
             return index;
         }
 
@@ -486,14 +485,10 @@ namespace Kekchpek.DragonData
         }
     }
 
-    internal sealed class UnmanagedSubcontainer<T> : Subcontainer<T>
+    internal sealed class UnmanagedSubcontainer<T> : Subcontainer<T> where T : unmanaged
     {
         [Preserve]
-        public UnmanagedSubcontainer()
-        {
-            if (!typeof(T).IsValueType || !UnsafeUtility.IsUnmanaged<T>())
-                throw new NotSupportedException($"DragonData cannot store '{typeof(T)}' as raw values.");
-        }
+        public UnmanagedSubcontainer() { }
 
         internal override TypeMetadata Metadata => TypeMetadata.For<T>();
 
@@ -509,10 +504,7 @@ namespace Kekchpek.DragonData
                 writer.Write(pair.Value);
             }
 
-            // The constructor ensures the typed array contains no managed references.
-            ref var first = ref UnsafeUtility.As<T, byte>(ref MemoryMarshal.GetReference(Values));
-            var bytes = MemoryMarshal.CreateReadOnlySpan(ref first, checked(count * Metadata.Size));
-            writer.BaseStream.Write(bytes);
+            writer.BaseStream.Write(MemoryMarshal.AsBytes(Values));
         }
 
         internal override void Read(BinaryReader reader)
@@ -539,8 +531,7 @@ namespace Kekchpek.DragonData
             }
 
             var incomingValues = new T[count];
-            ref var first = ref UnsafeUtility.As<T, byte>(ref incomingValues[0]);
-            var bytes = MemoryMarshal.CreateSpan(ref first, (int)dataBytes);
+            var bytes = MemoryMarshal.AsBytes(incomingValues.AsSpan());
             while (!bytes.IsEmpty)
             {
                 var read = stream.Read(bytes);

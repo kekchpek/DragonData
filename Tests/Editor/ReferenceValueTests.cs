@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEngine;
@@ -34,8 +36,8 @@ namespace Kekchpek.DragonData.Tests
         {
             var initial = new ViewState("initial");
             var other = new ViewState("other");
-            var value = environment.GetValue("view", initial);
-            Bindable<ViewState> reader = environment.GetValue<ViewState>(NoSaveContainer, "view");
+            var value = environment.GetReferenceValue("view", initial);
+            Bindable<ViewState> reader = environment.GetReferenceValue<ViewState>("view");
             var observed = new List<ViewState>();
             Action<ViewState> onChange = observed.Add;
 
@@ -54,7 +56,7 @@ namespace Kekchpek.DragonData.Tests
             Assert.That(environment.TryGetValue<ViewState>(NoSaveContainer, "view", out _), Is.False);
             Assert.That(reader.Value, Is.Null);
 
-            environment.GetValue("view", other);
+            environment.GetReferenceValue("view", other);
             environment.SaveAll();
             environment.Load(NoSaveContainer, "default");
             Assert.That(Directory.Exists(directory), Is.False);
@@ -67,7 +69,7 @@ namespace Kekchpek.DragonData.Tests
             var key = $"caption-{Guid.NewGuid():N}";
             try
             {
-                var caption = DragonData.GetValue<string>(key, defaultValue: "hello");
+                var caption = DragonData.GetReferenceValue<string>(key, "hello");
                 Assert.That(caption.Value, Is.EqualTo("hello"));
                 caption.Value = "world";
                 Assert.That(DragonData.TryGetValue<string>(NoSaveContainer, key, out var stored), Is.True);
@@ -80,11 +82,21 @@ namespace Kekchpek.DragonData.Tests
         }
 
         [Test]
+        public void APositionalNullForASaveableClassCreatesAnInMemoryEntry()
+        {
+            var profile = environment.GetReferenceValue<Profile>("profile", null);
+
+            Assert.That(profile.Value, Is.Null);
+            Assert.That(environment.TryGetValue<Profile>(NoSaveContainer, "profile", out var found), Is.True);
+            Assert.That(found, Is.Null);
+        }
+
+        [Test]
         public void AProxyFollowsComputedValuesWithReferenceInputsAndOutputs()
         {
-            var source = environment.GetValue("view", new ViewState("hi"));
-            var punctuation = environment.GetValue("punctuation", defaultValue: "!");
-            var target = environment.GetValue<string>("caption");
+            var source = environment.GetReferenceValue("view", new ViewState("hi"));
+            var punctuation = environment.GetReferenceValue("punctuation", defaultValue: "!");
+            var target = environment.GetReferenceValue<string>("caption");
             var computed = source.ConvertTo(value => value.Caption).AggregateWith(punctuation, (text, suffix) => text + suffix);
             var observed = new List<string>();
             RefChangeHandler<string> onChange = (in string value) => observed.Add(value);
@@ -101,16 +113,39 @@ namespace Kekchpek.DragonData.Tests
             Assert.That(computed.Value, Is.EqualTo("ignored?"));
         }
 
-        [Test]
-        public void NamedContainersRejectTypesThatCannotBePersisted()
+        [TestCase(typeof(DragonData))]
+        [TestCase(typeof(DragonDataEnvironment))]
+        public void ValueGettersExposeSeparateGenericConstraints(Type api)
         {
-            Assert.Throws<ArgumentException>(() => environment.GetValue<ViewState>(Player, "plain class"));
-            Assert.Throws<ArgumentException>(() => environment.GetValue<string>(Player, "string"));
-            Assert.Throws<ArgumentException>(() => environment.GetValue<AbstractState>(Player, "abstract"));
-            Assert.Throws<ArgumentException>(() => environment.GetValue(Player, "private", PrivateConstructorState.Create()));
-            Assert.Throws<ArgumentException>(() => environment.GetValue(Player, "managed struct", new ManagedState("name")));
-            Assert.Throws<ArgumentException>(() => environment.GetValue("managed struct", new ManagedState("name")));
-            Assert.Throws<KeyNotFoundException>(() => environment.Save(Player));
+            var methods = api.GetMethods();
+            var valueGetters = methods.Where(method => method.Name == nameof(DragonData.GetValue)).ToArray();
+            Assert.That(valueGetters, Has.Length.EqualTo(4));
+            foreach (var method in valueGetters)
+            {
+                var parameter = method.GetGenericArguments().Single();
+                var attributes = parameter.GetCustomAttributesData().Select(attribute => attribute.AttributeType.FullName);
+                Assert.That(attributes, Does.Contain("System.Runtime.CompilerServices.IsUnmanagedAttribute"), method.ToString());
+            }
+
+            var referenceGetters = methods.Where(method => method.Name == nameof(DragonData.GetReferenceValue)).ToArray();
+            Assert.That(referenceGetters.Select(method => method.GetParameters().Length), Is.EquivalentTo(new[] { 2, 3 }));
+            foreach (var method in referenceGetters)
+            {
+                var parameters = method.GetParameters();
+                var parameter = method.GetGenericArguments().Single();
+                var expectedAttributes = GenericParameterAttributes.ReferenceTypeConstraint;
+                var expectedTypes = Type.EmptyTypes;
+                if (parameters.Length == 3)
+                {
+                    expectedAttributes |= GenericParameterAttributes.DefaultConstructorConstraint;
+                    expectedTypes = new[] { typeof(ISaveableObject) };
+                }
+
+                Assert.That(parameter.GenericParameterAttributes, Is.EqualTo(expectedAttributes), method.ToString());
+                Assert.That(parameter.GetGenericParameterConstraints(), Is.EqualTo(expectedTypes), method.ToString());
+                Assert.That(parameters.Last().HasDefaultValue, Is.True, method.ToString());
+                Assert.That(parameters.Last().DefaultValue, Is.Null, method.ToString());
+            }
         }
 
         [Test]
@@ -118,14 +153,16 @@ namespace Kekchpek.DragonData.Tests
         {
             var first = new Profile { Name = "Ира", Points = 10 };
             var second = new Profile { Name = "Second profile with longer data", Points = 20 };
-            environment.GetValue(Player, "same key", first);
-            environment.GetValue(Player, "second", second);
-            environment.GetValue<Profile>(Player, "null");
-            environment.GetValue(Player, "same key", new Blob { Bytes = new byte[] { 23 } });
+            environment.GetReferenceValue(Player, "same key", first);
+            environment.GetReferenceValue(Player, "second", second);
+            environment.GetReferenceValue<Profile>(Player, "null");
+            environment.GetReferenceValue(Player, "same key", new Blob { Bytes = new byte[] { 23 } });
             environment.GetValue(Player, "same key", 37);
             environment.GetList<int>(Player, "same key").AddRange(new[] { 4, 9 });
+            var runtime = environment.GetReferenceValue("same key", new Profile { Points = -1 });
             first.Points = 12;
-            environment.Save(Player);
+            environment.SaveAll();
+            Assert.That(runtime.Value.Points, Is.EqualTo(-1));
 
             var restored = new DragonDataEnvironment(directory);
             restored.Load(Player, "default");
@@ -139,7 +176,7 @@ namespace Kekchpek.DragonData.Tests
             Assert.That(storedSecond.Points, Is.EqualTo(20));
             Assert.That(restored.TryGetValue<Profile>(Player, "null", out var empty), Is.True);
             Assert.That(empty, Is.Null);
-            Assert.That(restored.GetValue<Blob>(Player, "same key").Value.Bytes, Is.EqualTo(new byte[] { 23 }));
+            Assert.That(restored.GetReferenceValue<Blob>(Player, "same key").Value.Bytes, Is.EqualTo(new byte[] { 23 }));
             Assert.That(restored.GetValue<int>(Player, "same key").Value, Is.EqualTo(37));
             var list = restored.GetList<int>(Player, "same key");
             Assert.That(list.Count, Is.EqualTo(2));
@@ -151,11 +188,11 @@ namespace Kekchpek.DragonData.Tests
         public void SlotsReplaceClassInstancesAndKeepExistingSubscriptions()
         {
             var original = new Profile { Name = "older", Points = 8 };
-            var value = environment.GetValue(Player, "profile", original);
+            var value = environment.GetReferenceValue(Player, "profile", original);
             environment.Save(Player, "older-slot");
             var newer = new Profile { Name = "newer", Points = 13 };
             value.Set(newer);
-            environment.GetValue(Player, "new key", new Profile { Name = "new key" });
+            environment.GetReferenceValue(Player, "new key", new Profile { Name = "new key" });
             environment.Save(Player);
             var observed = new List<Profile>();
             value.Bind(observed.Add, callImmediately: false);
@@ -189,15 +226,15 @@ namespace Kekchpek.DragonData.Tests
         public void ObjectReadersSeeOnlyTheirPayloadAndDistinguishEmptyPayloadsFromNull()
         {
             var bytes = new byte[] { 0, 3, 5, 255 };
-            environment.GetValue(Player, "bytes", new Blob { Bytes = bytes });
-            environment.GetValue(Player, "empty", new Blob { Bytes = Array.Empty<byte>() });
-            environment.GetValue<Blob>(Player, "null");
+            environment.GetReferenceValue(Player, "bytes", new Blob { Bytes = bytes });
+            environment.GetReferenceValue(Player, "empty", new Blob { Bytes = Array.Empty<byte>() });
+            environment.GetReferenceValue<Blob>(Player, "null");
             environment.Save(Player);
 
             var restored = new DragonDataEnvironment(directory);
             restored.Load(Player, "default");
-            Assert.That(restored.GetValue<Blob>(Player, "bytes").Value.Bytes, Is.EqualTo(bytes));
-            Assert.That(restored.GetValue<Blob>(Player, "empty").Value.Bytes, Is.Empty);
+            Assert.That(restored.GetReferenceValue<Blob>(Player, "bytes").Value.Bytes, Is.EqualTo(bytes));
+            Assert.That(restored.GetReferenceValue<Blob>(Player, "empty").Value.Bytes, Is.Empty);
             Assert.That(restored.TryGetValue<Blob>(Player, "null", out var empty), Is.True);
             Assert.That(empty, Is.Null);
         }
@@ -275,7 +312,7 @@ namespace Kekchpek.DragonData.Tests
         public void ObjectLoadFailureKeepsThePreviousValuesReferencesAndSlot()
         {
             var score = environment.GetValue(Player, "score", 5);
-            var fault = environment.GetValue(Player, "fault", new FaultyState { Value = -1 });
+            var fault = environment.GetReferenceValue(Player, "fault", new FaultyState { Value = -1 });
             environment.Save(Player, "broken");
             var brokenPath = Path.Combine(directory, "Player_broken.ddsave");
             var savedBytes = File.ReadAllBytes(brokenPath);
@@ -297,7 +334,7 @@ namespace Kekchpek.DragonData.Tests
         [Test]
         public void ObjectSaveFailureLeavesThePreviousFileReadable()
         {
-            var fault = environment.GetValue(Player, "fault", new FaultyState { Value = 41 });
+            var fault = environment.GetReferenceValue(Player, "fault", new FaultyState { Value = 41 });
             environment.Save(Player);
             fault.Value.Value = -2;
 
@@ -306,20 +343,20 @@ namespace Kekchpek.DragonData.Tests
             Assert.That(Directory.GetFiles(directory), Has.Length.EqualTo(1));
             var restored = new DragonDataEnvironment(directory);
             restored.Load(Player, "default");
-            Assert.That(restored.GetValue<FaultyState>(Player, "fault").Value.Value, Is.EqualTo(41));
+            Assert.That(restored.GetReferenceValue<FaultyState>(Player, "fault").Value.Value, Is.EqualTo(41));
         }
 
         [Test]
         public void ConcreteBaseSlotsRejectDerivedInstancesAtSave()
         {
-            var value = environment.GetValue<Profile>(Player, "profile", new Profile { Name = "base instance" });
+            var value = environment.GetReferenceValue<Profile>(Player, "profile", new Profile { Name = "base instance" });
             environment.Save(Player);
             value.Set(new DerivedProfile { Name = "derived instance" });
 
             Assert.Throws<InvalidOperationException>(() => environment.Save(Player));
             var restored = new DragonDataEnvironment(directory);
             restored.Load(Player, "default");
-            Assert.That(restored.GetValue<Profile>(Player, "profile").Value.Name, Is.EqualTo("base instance"));
+            Assert.That(restored.GetReferenceValue<Profile>(Player, "profile").Value.Name, Is.EqualTo("base instance"));
         }
 
         private sealed class ViewState
@@ -327,29 +364,6 @@ namespace Kekchpek.DragonData.Tests
             internal string Caption;
 
             internal ViewState(string caption) => Caption = caption;
-        }
-
-        private readonly struct ManagedState
-        {
-            internal readonly string Name;
-
-            internal ManagedState(string name) => Name = name;
-        }
-
-        private abstract class AbstractState : ISaveableObject
-        {
-            public abstract void Save(BinaryWriter writer);
-            public abstract void Load(BinaryReader reader);
-        }
-
-        private sealed class PrivateConstructorState : ISaveableObject
-        {
-            private PrivateConstructorState() { }
-
-            internal static PrivateConstructorState Create() => new PrivateConstructorState();
-
-            public void Save(BinaryWriter writer) { }
-            public void Load(BinaryReader reader) { }
         }
 
         public class Profile : ISaveableObject

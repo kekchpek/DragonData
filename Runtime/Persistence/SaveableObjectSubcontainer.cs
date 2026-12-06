@@ -7,6 +7,7 @@ namespace Kekchpek.DragonData
     internal interface ISaveableObjectSubcontainer { }
 
     internal sealed class SaveableObjectSubcontainer<T> : Subcontainer<T>, ISaveableObjectSubcontainer
+        where T : class, ISaveableObject, new()
     {
         private const int NullRecord = -1;
         private const int MinimumRecordSize = 1 + sizeof(int);
@@ -38,7 +39,7 @@ namespace Kekchpek.DragonData
 
                 payload.SetLength(0);
                 using (var objectWriter = new BinaryWriter(payload, TextEncoding, leaveOpen: true))
-                    ((ISaveableObject)value).Save(objectWriter);
+                    value.Save(objectWriter);
 
                 var length = (int)payload.Length;
                 writer.Write(length);
@@ -68,10 +69,10 @@ namespace Kekchpek.DragonData
                 T value = default;
                 if (length != NullRecord)
                 {
-                    value = Activator.CreateInstance<T>();
+                    value = new T();
                     using var payload = new ObjectPayloadStream(stream, length);
                     using var objectReader = new BinaryReader(payload, TextEncoding, leaveOpen: true);
-                    ((ISaveableObject)value).Load(objectReader);
+                    value.Load(objectReader);
                     if (payload.Position != payload.Length)
                         throw new InvalidDataException($"DragonData object '{name}' did not consume its saved data.");
                 }

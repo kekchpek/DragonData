@@ -25,27 +25,31 @@ namespace Kekchpek.DragonData
         }
 
         /// <summary>Gets an in-memory handle and initializes a missing entry to the type's default.</summary>
-        public Mutable<T> GetValue<T>(string dataName)
+        public Mutable<T> GetValue<T>(string dataName) where T : unmanaged
             => GetValue<T>(NoSaveContainerName, dataName, default);
 
         /// <summary>Gets an in-memory handle and initializes a missing entry to <paramref name="defaultValue"/>.</summary>
-        public Mutable<T> GetValue<T>(string dataName, T defaultValue)
+        public Mutable<T> GetValue<T>(string dataName, T defaultValue) where T : unmanaged
             => GetValue(NoSaveContainerName, dataName, defaultValue);
 
         /// <summary>Gets a handle and initializes a missing entry to the type's default.</summary>
-        public Mutable<T> GetValue<T>(string containerName, string dataName)
+        public Mutable<T> GetValue<T>(string containerName, string dataName) where T : unmanaged
             => GetValue<T>(containerName, dataName, default);
 
         /// <summary>Gets a handle and initializes a missing entry to <paramref name="defaultValue"/>.</summary>
-        /// <exception cref="ArgumentException">The type is unsupported for the requested container.</exception>
-        public Mutable<T> GetValue<T>(string containerName, string dataName, T defaultValue)
-        {
-            ValidateEntryNames(containerName, dataName, nameof(dataName));
-            containers.TryGetValue(containerName, out var container);
-            var subcontainer = container?.FindSubcontainer<T>() ?? CreateValueSubcontainer<T>(containerName, container);
-            subcontainer.EnsureValue(dataName, in defaultValue);
-            return new Mutable<T>(subcontainer, dataName, in defaultValue);
-        }
+        public Mutable<T> GetValue<T>(string containerName, string dataName, T defaultValue) where T : unmanaged
+            => GetOrCreateValue(containerName, dataName, in defaultValue, ValueFactory<T>.Create, registerFactory: true);
+
+        /// <summary>Gets an in-memory reference handle and initializes a missing entry to <paramref name="defaultValue"/>.</summary>
+        public Mutable<T> GetReferenceValue<T>(string dataName, T defaultValue = null) where T : class
+            => GetOrCreateValue(NoSaveContainerName, dataName, in defaultValue, ReferenceFactory<T>.Create, registerFactory: false);
+
+        /// <summary>Gets a saveable reference handle and initializes a missing entry to <paramref name="defaultValue"/>.</summary>
+        public Mutable<T> GetReferenceValue<T>(string containerName, string dataName, T defaultValue = null)
+            where T : class, ISaveableObject, new()
+            => containerName == NoSaveContainerName
+                ? GetReferenceValue(dataName, defaultValue)
+                : GetOrCreateValue(containerName, dataName, in defaultValue, SaveableFactory<T>.Create, registerFactory: true);
 
         /// <summary>Gets the stored value of an existing entry. Returns false when the entry is absent.</summary>
         public bool TryGetValue<T>(string containerName, string dataName, out T value)
@@ -58,7 +62,7 @@ namespace Kekchpek.DragonData
         }
 
         /// <summary>Removes an existing entry from memory and returns whether it was present.</summary>
-        /// <remarks>Call Save to persist the removal. Call GetValue to create the entry again.</remarks>
+        /// <remarks>Call Save to persist the removal. Call GetValue or GetReferenceValue to create the entry again.</remarks>
         public bool RemoveValue<T>(string containerName, string dataName)
             => FindSubcontainer<T>(containerName, dataName)?.RemoveValue(dataName) == true;
 
@@ -78,8 +82,8 @@ namespace Kekchpek.DragonData
             if (converter == null)
                 throw new ArgumentNullException(nameof(converter));
             // Both concrete subcontainers are rooted when a migration is registered.
-            RegisterFactory(factories, ValueFactory<T1>.Name, ValueFactory<T1>.CreateUnmanaged);
-            RegisterFactory(factories, ValueFactory<T2>.Name, ValueFactory<T2>.CreateUnmanaged);
+            RegisterFactory(factories, typeof(T1).FullName, ValueFactory<T1>.Create);
+            RegisterFactory(factories, typeof(T2).FullName, ValueFactory<T2>.Create);
             converters[typeof(T1)] = source => ((UnmanagedSubcontainer<T1>)source).Convert(converter);
         }
 
@@ -186,31 +190,38 @@ namespace Kekchpek.DragonData
             return source;
         }
 
-        private Subcontainer<T> CreateValueSubcontainer<T>(string containerName, Container container)
+        private Mutable<T> GetOrCreateValue<T>(string containerName, string dataName, in T defaultValue,
+            Func<Subcontainer<T>> create, bool registerFactory)
         {
-            var factory = GetValueFactory<T>(containerName);
-            container ??= GetOrCreateContainer(containerName);
-            if (!ReferenceEquals(factory, ValueFactory<T>.InMemory))
-                RegisterFactory(factories, ValueFactory<T>.Name, factory);
-            return container.GetSubcontainer(factory);
+            ValidateEntryNames(containerName, dataName, nameof(dataName));
+            containers.TryGetValue(containerName, out var container);
+            var subcontainer = container?.FindSubcontainer<T>();
+            if (subcontainer == null)
+            {
+                container ??= GetOrCreateContainer(containerName);
+                if (registerFactory)
+                    RegisterFactory(factories, typeof(T).FullName, create);
+                subcontainer = container.GetSubcontainer(create);
+            }
+            subcontainer.EnsureValue(dataName, in defaultValue);
+            return new Mutable<T>(subcontainer, dataName, in defaultValue);
         }
 
-        private static Func<Subcontainer<T>> GetValueFactory<T>(string containerName)
+        private static void ValidateLookupType<T>(string containerName)
         {
-            if (ValueFactory<T>.IsUnmanaged)
-                return ValueFactory<T>.CreateUnmanaged;
+            if (ValueLookup<T>.IsUnmanaged)
+                return;
 
             var type = typeof(T);
             if (containerName == NoSaveContainerName)
             {
                 if (!type.IsValueType)
-                    return ValueFactory<T>.InMemory;
+                    return;
                 throw new ArgumentException($"DragonData requires an unmanaged struct or a reference type, but received '{type}'.");
             }
 
-            if (ValueFactory<T>.Saveable.IsSupported)
-                return ValueFactory<T>.Saveable.Create;
-            throw new ArgumentException($"DragonData requires an unmanaged struct or a concrete {nameof(ISaveableObject)} class with a public parameterless constructor, but received '{type}'.");
+            if (!ValueLookup<T>.Saveable.IsSupported)
+                throw new ArgumentException($"DragonData requires an unmanaged struct or a concrete {nameof(ISaveableObject)} class with a public parameterless constructor, but received '{type}'.");
         }
 
         private static void RegisterFactory<TStorage>(Dictionary<string, Func<TStorage>> registered, string name,
@@ -249,10 +260,15 @@ namespace Kekchpek.DragonData
         private Subcontainer<T> FindSubcontainer<T>(string containerName, string dataName)
         {
             ValidateEntryNames(containerName, dataName, nameof(dataName));
-            GetValueFactory<T>(containerName);
             if (containers.TryGetValue(containerName, out var container))
-                return container.FindSubcontainer<T>();
-            SaveStorage.ValidateName(containerName, nameof(containerName));
+            {
+                var subcontainer = container.FindSubcontainer<T>();
+                if (subcontainer != null)
+                    return subcontainer;
+            }
+            ValidateLookupType<T>(containerName);
+            if (container == null)
+                SaveStorage.ValidateName(containerName, nameof(containerName));
             return null;
         }
 
@@ -292,18 +308,29 @@ namespace Kekchpek.DragonData
             return result;
         }
 
-        private static class ValueFactory<T>
+        private static class ValueFactory<T> where T : unmanaged
         {
-            internal static readonly string Name = typeof(T).FullName;
+            internal static readonly Func<Subcontainer<T>> Create = () => new UnmanagedSubcontainer<T>();
+        }
+
+        private static class ReferenceFactory<T> where T : class
+        {
+            internal static readonly Func<Subcontainer<T>> Create = () => new Subcontainer<T>();
+        }
+
+        private static class SaveableFactory<T> where T : class, ISaveableObject, new()
+        {
+            internal static readonly Func<Subcontainer<T>> Create = () => new SaveableObjectSubcontainer<T>();
+        }
+
+        private static class ValueLookup<T>
+        {
             internal static readonly bool IsUnmanaged = typeof(T).IsValueType &&
                 Nullable.GetUnderlyingType(typeof(T)) == null && UnsafeUtility.IsUnmanaged<T>();
-            internal static readonly Func<Subcontainer<T>> CreateUnmanaged = () => new UnmanagedSubcontainer<T>();
-            internal static readonly Func<Subcontainer<T>> InMemory = () => new Subcontainer<T>();
 
             internal static class Saveable
             {
                 internal static readonly bool IsSupported = IsSaveableClass(typeof(T));
-                internal static readonly Func<Subcontainer<T>> Create = () => new SaveableObjectSubcontainer<T>();
             }
         }
 

@@ -29,7 +29,7 @@ namespace Kekchpek.DragonData
         internal string TypeName { get; }
         internal int Size { get; }
 
-        internal static TypeMetadata For<T>() => Cache<T>.Metadata;
+        internal static TypeMetadata For<T>() where T : unmanaged => Cache<T>.Metadata;
 
         internal void Write(BinaryWriter writer)
         {
@@ -201,14 +201,14 @@ namespace Kekchpek.DragonData
             }
         }
 
-        private static class Cache<T>
+        private static class Cache<T> where T : unmanaged
         {
             internal static readonly TypeMetadata Metadata = Create();
 
             private static TypeMetadata Create()
             {
                 var remainingNodes = MaxNodes;
-                return Describe(typeof(T), UnsafeUtility.SizeOf(typeof(T)), 0, ref remainingNodes);
+                return Describe(typeof(T), UnsafeUtility.SizeOf<T>(), 0, ref remainingNodes);
             }
         }
     }
