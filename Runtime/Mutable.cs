@@ -4,7 +4,7 @@ namespace Kekchpek.DragonData
 {
     /// <summary>A read-write handle to a DragonData entry and its change notifications.</summary>
     /// <remarks>Reads return the handle's default while the entry is absent. Call GetValue to create it before writing.</remarks>
-    public readonly struct Mutable<T> where T : unmanaged
+    public readonly struct Mutable<T>
     {
         private readonly Subcontainer<T> _subcontainer;
         private readonly string _dataName;

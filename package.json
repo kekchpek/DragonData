@@ -1,6 +1,6 @@
 {
   "name": "com.kekchpek.dragon-data",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "displayName": "DragonData",
   "description": "Game data and saves for Unity projects.",
   "unity": "6000.2",

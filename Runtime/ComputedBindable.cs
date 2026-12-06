@@ -10,7 +10,6 @@ namespace Kekchpek.DragonData
     {
         public static Bindable<TResult> Aggregate<T1, T2, TResult>(
             Bindable<T1> first, Bindable<T2> second, Func<T1, T2, TResult> aggregator)
-            where T1 : unmanaged where T2 : unmanaged where TResult : unmanaged
         {
             if (aggregator == null)
                 throw new ArgumentNullException(nameof(aggregator));
@@ -21,22 +20,18 @@ namespace Kekchpek.DragonData
 
         public static Bindable<TResult> Aggregate<T1, T2, TResult>(
             Mutable<T1> first, Mutable<T2> second, Func<T1, T2, TResult> aggregator)
-            where T1 : unmanaged where T2 : unmanaged where TResult : unmanaged
             => Aggregate((Bindable<T1>)first, (Bindable<T2>)second, aggregator);
 
         public static Bindable<TResult> Aggregate<T1, T2, TResult>(
             Mutable<T1> first, Bindable<T2> second, Func<T1, T2, TResult> aggregator)
-            where T1 : unmanaged where T2 : unmanaged where TResult : unmanaged
             => Aggregate((Bindable<T1>)first, second, aggregator);
 
         public static Bindable<TResult> Aggregate<T1, T2, TResult>(
             Bindable<T1> first, Mutable<T2> second, Func<T1, T2, TResult> aggregator)
-            where T1 : unmanaged where T2 : unmanaged where TResult : unmanaged
             => Aggregate(first, (Bindable<T2>)second, aggregator);
 
         public static Bindable<TResult> Aggregate<T1, T2, T3, TResult>(
             Bindable<T1> first, Bindable<T2> second, Bindable<T3> third, Func<T1, T2, T3, TResult> aggregator)
-            where T1 : unmanaged where T2 : unmanaged where T3 : unmanaged where TResult : unmanaged
         {
             if (aggregator == null)
                 throw new ArgumentNullException(nameof(aggregator));
@@ -47,12 +42,10 @@ namespace Kekchpek.DragonData
 
         public static Bindable<TResult> Aggregate<T1, T2, T3, TResult>(
             Mutable<T1> first, Mutable<T2> second, Mutable<T3> third, Func<T1, T2, T3, TResult> aggregator)
-            where T1 : unmanaged where T2 : unmanaged where T3 : unmanaged where TResult : unmanaged
             => Aggregate((Bindable<T1>)first, (Bindable<T2>)second, (Bindable<T3>)third, aggregator);
 
         public static Bindable<TResult> Aggregate<T1, T2, T3, T4, TResult>(Bindable<T1> first, Bindable<T2> second,
             Bindable<T3> third, Bindable<T4> fourth, Func<T1, T2, T3, T4, TResult> aggregator)
-            where T1 : unmanaged where T2 : unmanaged where T3 : unmanaged where T4 : unmanaged where TResult : unmanaged
         {
             if (aggregator == null)
                 throw new ArgumentNullException(nameof(aggregator));
@@ -64,13 +57,11 @@ namespace Kekchpek.DragonData
 
         public static Bindable<TResult> Aggregate<T1, T2, T3, T4, TResult>(Mutable<T1> first, Mutable<T2> second,
             Mutable<T3> third, Mutable<T4> fourth, Func<T1, T2, T3, T4, TResult> aggregator)
-            where T1 : unmanaged where T2 : unmanaged where T3 : unmanaged where T4 : unmanaged where TResult : unmanaged
             => Aggregate((Bindable<T1>)first, (Bindable<T2>)second, (Bindable<T3>)third, (Bindable<T4>)fourth, aggregator);
 
         /// <summary>Computes a value from a fixed list of sources and passes a fresh value array to the aggregator.</summary>
         public static Bindable<TResult> Aggregate<T, TResult>(
             IEnumerable<Bindable<T>> bindableValues, Func<T[], TResult> aggregator)
-            where T : unmanaged where TResult : unmanaged
         {
             if (bindableValues == null)
                 throw new ArgumentNullException(nameof(bindableValues));
@@ -93,7 +84,6 @@ namespace Kekchpek.DragonData
 
         public static Bindable<TResult> Aggregate<T, TResult>(
             IEnumerable<Mutable<T>> bindableValues, Func<T[], TResult> aggregator)
-            where T : unmanaged where TResult : unmanaged
         {
             if (bindableValues == null)
                 throw new ArgumentNullException(nameof(bindableValues));
@@ -102,7 +92,7 @@ namespace Kekchpek.DragonData
         }
     }
 
-    internal abstract class ComputedSource<T> where T : unmanaged
+    internal abstract class ComputedSource<T>
     {
         internal const string DataName = "value";
 
@@ -147,7 +137,7 @@ namespace Kekchpek.DragonData
         }
     }
 
-    internal sealed class FunctionComputedSource<T> : ComputedSource<T> where T : unmanaged
+    internal sealed class FunctionComputedSource<T> : ComputedSource<T>
     {
         private readonly Func<T> _evaluate;
 
@@ -172,7 +162,7 @@ namespace Kekchpek.DragonData
             _name = name;
         }
 
-        internal static ComputedDependency From<T>(Bindable<T> value) where T : unmanaged
+        internal static ComputedDependency From<T>(Bindable<T> value)
             => new ComputedDependency(value.Subcontainer, value.Name);
 
         internal void Connect(Action handler) => _storage.ConnectComputed(_name, handler);

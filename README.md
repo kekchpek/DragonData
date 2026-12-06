@@ -4,7 +4,12 @@ DragonData stores application data in named Unity containers and provides typed 
 
 ## Install
 
-In Unity 6.2 or later, open **Window → Package Manager**, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.2.0` to install the 0.2.0 release.
+In Unity 6.2 or later, open **Window → Package Manager**, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.3.0` to install the 0.3.0 release.
+
+## Changes in 0.3.0
+
+- Bindings support reference types. Named save containers accept classes that implement `ISaveableObject`.
+- Saves containing object entries require DragonData 0.3.0 or later. This version reads saves written by DragonData 0.1.0 and 0.2.0.
 
 ## Changes in 0.2.0
 
@@ -41,7 +46,7 @@ Use `Bind` and `Unbind` with an `Action`, a `ChangeHandler<T>` or `Action<T>`, a
 
 ## Runtime-only values
 
-Use `GetValue<T>(dataName)` or `GetValue<T>(dataName, defaultValue)` on `DragonData` or `DragonDataEnvironment` for values stored only in memory. The overloads use the reserved container `__NO_SAVE_CONTAINER__`. Calls for the same type and data name share an entry within the environment, including calls that pass the reserved name explicitly.
+Use `GetValue<T>(dataName)` or `GetValue<T>(dataName, defaultValue)` on `DragonData` or `DragonDataEnvironment` for values stored only in memory. These overloads accept reference types and `unmanaged` values. Use `GetValue<string>(dataName, defaultValue: "text")` to pass an initial string explicitly. The overloads use the reserved container `__NO_SAVE_CONTAINER__`. Calls for the same type and data name share an entry within the environment, including calls that pass the reserved name explicitly.
 
 ```csharp
 var selectedSlot = DragonData.GetValue<int>("SelectedSlot", -1);
@@ -50,6 +55,33 @@ selectedSlot.Value = 2;
 ```
 
 `Save`, `SaveAll` and `Load` skip the reserved container and never access disk for it. To check or remove a runtime-only entry, pass `__NO_SAVE_CONTAINER__` to `TryGetValue<T>` or `RemoveValue<T>`.
+
+## Save class instances
+
+Use a concrete class that implements `ISaveableObject` and has a public parameterless constructor. Each non-null value must be an instance of the declared type `T`. DragonData supports `null`, including as the initial value when you omit the default.
+
+```csharp
+using System.IO;
+using Kekchpek.DragonData;
+
+var progress = DragonData.GetValue("Player", "Progress", new PlayerProgress());
+DragonData.Load("Player", "default");
+progress.Value ??= new PlayerProgress();
+progress.Value.Level++;
+DragonData.Save("Player");
+
+public sealed class PlayerProgress : ISaveableObject
+{
+    public int Level;
+
+    public void Save(BinaryWriter writer) => writer.Write(Level);
+    public void Load(BinaryReader reader) => Level = reader.ReadInt32();
+}
+```
+
+`Save` reads each object's current state. To notify bindings after changing an object's fields, call `ForceSet` with that object. The class defines its own binary layout and can write a version field to support schema changes. Read the entire record in `Load`. Use the supplied reader or writer only during the call and leave it open.
+
+A successful `Load` creates fresh non-null instances and makes them available through existing handles. Read the handle again after loading to get the new instance. On IL2CPP, call `GetValue<T>` in a named container for each persisted class before loading, and preserve its public parameterless constructor with `UnityEngine.Scripting.Preserve` or `link.xml` if managed stripping would remove it.
 
 ## Check or remove an entry
 
@@ -116,7 +148,7 @@ DragonData.Load("Player", "default");
 
 ## Runtime constraints
 
-- Values must be unmanaged. Persistence requires matching field names, in-memory sizes and offsets, and platform byte order. Process-local pointers and handles represented by `IntPtr` or `UIntPtr` are excluded from saves.
+- For saved `unmanaged` values, persistence requires matching field names, in-memory sizes and offsets, and platform byte order. Process-local pointers and handles represented by `IntPtr` or `UIntPtr` are excluded from saves.
 - Use each environment on one thread. Save and load are synchronous. On AOT builds, obtain handles for persisted types or register their converters before loading so the necessary typed subcontainers are available. Getting a handle before loading initializes its key immediately. A successful load replaces these initial entries with the saved contents.
 - Reuse handles on frequently executed paths. For custom structs, implement `IEquatable<T>` to avoid boxing during ordinary equality checks. Fixed-arity computed values evaluate without a temporary values array. The collection overload of `Aggregate` passes a fresh array to its function on each evaluation.
 

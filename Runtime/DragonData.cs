@@ -15,27 +15,27 @@ namespace Kekchpek.DragonData
         }
 
         /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string)"/>
-        public static Mutable<T> GetValue<T>(string dataName) where T : unmanaged
+        public static Mutable<T> GetValue<T>(string dataName)
             => Environment.GetValue<T>(dataName);
 
         /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string, T)"/>
-        public static Mutable<T> GetValue<T>(string dataName, T defaultValue) where T : unmanaged
+        public static Mutable<T> GetValue<T>(string dataName, T defaultValue)
             => Environment.GetValue(dataName, defaultValue);
 
         /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string, string)"/>
-        public static Mutable<T> GetValue<T>(string containerName, string dataName) where T : unmanaged
+        public static Mutable<T> GetValue<T>(string containerName, string dataName)
             => Environment.GetValue<T>(containerName, dataName);
 
         /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string, string, T)"/>
-        public static Mutable<T> GetValue<T>(string containerName, string dataName, T defaultValue) where T : unmanaged
+        public static Mutable<T> GetValue<T>(string containerName, string dataName, T defaultValue)
             => Environment.GetValue(containerName, dataName, defaultValue);
 
         /// <inheritdoc cref="DragonDataEnvironment.TryGetValue{T}"/>
-        public static bool TryGetValue<T>(string containerName, string dataName, out T value) where T : unmanaged
+        public static bool TryGetValue<T>(string containerName, string dataName, out T value)
             => Environment.TryGetValue(containerName, dataName, out value);
 
         /// <inheritdoc cref="DragonDataEnvironment.RemoveValue{T}"/>
-        public static bool RemoveValue<T>(string containerName, string dataName) where T : unmanaged
+        public static bool RemoveValue<T>(string containerName, string dataName)
             => Environment.RemoveValue<T>(containerName, dataName);
 
         /// <inheritdoc cref="DragonDataEnvironment.GetList{T}"/>

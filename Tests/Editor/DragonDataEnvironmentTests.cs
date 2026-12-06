@@ -138,7 +138,7 @@ namespace Kekchpek.DragonData.Tests
         public void ReservedContainerIgnoresAnExistingSaveFile()
         {
             var legacy = new Container();
-            var values = legacy.GetSubcontainer<int>();
+            var values = legacy.GetSubcontainer(() => new UnmanagedSubcontainer<int>());
             values.EnsureValue("score", 99);
             values.EnsureValue("disk-only", 42);
             var storage = new SaveStorage(directory);
@@ -274,7 +274,7 @@ namespace Kekchpek.DragonData.Tests
         {
             var unlocked = environment.GetValue<bool>("Player", "unlocked");
             var score = environment.GetValue<int>("Player", "score", 27);
-            var valid = new Subcontainer<bool>();
+            var valid = new UnmanagedSubcontainer<bool>();
             valid.EnsureValue("unlocked", true);
 
             new SaveStorage(directory).Save("Player", "mismatch", stream =>

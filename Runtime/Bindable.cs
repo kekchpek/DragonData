@@ -3,14 +3,14 @@ using System;
 namespace Kekchpek.DragonData
 {
     /// <summary>Receives the current value of a DragonData entry.</summary>
-    public delegate void ChangeHandler<T>(T value) where T : unmanaged;
+    public delegate void ChangeHandler<T>(T value);
 
     /// <summary>Receives the current value by readonly reference during a notification.</summary>
-    public delegate void RefChangeHandler<T>(in T value) where T : unmanaged;
+    public delegate void RefChangeHandler<T>(in T value);
 
     /// <summary>A read-only handle to a DragonData entry and its change notifications.</summary>
     /// <remarks>Reads return the handle's default while the entry is absent.</remarks>
-    public readonly struct Bindable<T> where T : unmanaged
+    public readonly struct Bindable<T>
     {
         private readonly Subcontainer<T> _subcontainer;
         private readonly string _dataName;

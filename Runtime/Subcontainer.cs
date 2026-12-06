@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine.Scripting;
 
 namespace Kekchpek.DragonData
@@ -11,10 +12,10 @@ namespace Kekchpek.DragonData
     {
         internal static readonly Encoding TextEncoding = new UTF8Encoding(false, true);
         internal abstract Type DataType { get; }
-        internal abstract TypeMetadata Metadata { get; }
+        internal virtual TypeMetadata Metadata => throw new NotSupportedException("This DragonData subcontainer has no raw value layout.");
         internal abstract int Count { get; }
-        internal abstract void Read(BinaryReader reader);
-        internal abstract void Write(BinaryWriter writer);
+        internal virtual void Read(BinaryReader reader) => throw new NotSupportedException("This DragonData subcontainer is in-memory only.");
+        internal virtual void Write(BinaryWriter writer) => throw new NotSupportedException("This DragonData subcontainer is in-memory only.");
         internal abstract void ReplaceData(Subcontainer replacement);
         internal abstract void MergeFrom(Subcontainer incoming);
         internal abstract bool DependsOn(string name, Subcontainer target, string targetName);
@@ -28,7 +29,7 @@ namespace Kekchpek.DragonData
         }
     }
 
-    internal sealed class Subcontainer<T> : Subcontainer where T : unmanaged
+    internal class Subcontainer<T> : Subcontainer
     {
         private static readonly EqualityComparer<T> ValueComparer = EqualityComparer<T>.Default;
 
@@ -44,17 +45,17 @@ namespace Kekchpek.DragonData
         private Dictionary<string, Action> clearedObservers;
         private Dictionary<string, ProxyBinding> proxies;
 
-        [Preserve]
-        public Subcontainer() { }
+        internal Subcontainer() { }
 
         internal Subcontainer(ComputedSource<T> source)
         {
             computed = new ComputedBinding(this, source);
         }
 
-        internal override Type DataType => typeof(T);
-        internal override TypeMetadata Metadata => TypeMetadata.For<T>();
-        internal override int Count => indexes?.Count ?? 0;
+        internal sealed override Type DataType => typeof(T);
+        internal sealed override int Count => indexes?.Count ?? 0;
+        protected Dictionary<string, int> Indexes => indexes;
+        protected ReadOnlySpan<T> Values => values.AsSpan(0, Count);
 
         internal T Get(string name, in T defaultValue)
         {
@@ -159,10 +160,10 @@ namespace Kekchpek.DragonData
         internal void Unbind(string name, RefChangeHandler<T> handler) => RemoveHandler(refHandlers, name, handler);
         internal void UnbindAction(string name, Action<T> handler) => RemoveHandler(changeHandlers, name, handler);
 
-        internal override void ConnectComputed(string name, Action handler)
+        internal sealed override void ConnectComputed(string name, Action handler)
             => Bind(name, default, handler, callImmediately: false);
 
-        internal override void DisconnectComputed(string name, Action handler) => Unbind(name, handler);
+        internal sealed override void DisconnectComputed(string name, Action handler) => Unbind(name, handler);
 
         internal void AddSubscriptionObserver(string name, Action handler, bool cleared)
         {
@@ -213,7 +214,7 @@ namespace Kekchpek.DragonData
             }
         }
 
-        internal override bool DependsOn(string name, Subcontainer target, string targetName)
+        internal sealed override bool DependsOn(string name, Subcontainer target, string targetName)
         {
             if (ReferenceEquals(this, target) && name == targetName)
                 return true;
@@ -237,57 +238,7 @@ namespace Kekchpek.DragonData
             return true;
         }
 
-        internal override void Write(BinaryWriter writer)
-        {
-            var count = Count;
-            writer.Write(count);
-            if (count == 0)
-                return;
-            foreach (var pair in indexes)
-            {
-                writer.Write(pair.Key);
-                writer.Write(pair.Value);
-            }
-            writer.BaseStream.Write(MemoryMarshal.AsBytes(values.AsSpan(0, count)));
-        }
-
-        internal override void Read(BinaryReader reader)
-        {
-            var count = reader.ReadInt32();
-            var stream = reader.BaseStream;
-            var dataBytes = (long)count * Metadata.Size;
-            if (count < 0 || dataBytes > int.MaxValue || dataBytes + count * 5L > stream.Length - stream.Position)
-                throw new InvalidDataException("Invalid DragonData value count.");
-            if (count == 0)
-                return;
-
-            var incomingIndexes = new Dictionary<string, int>(count, StringComparer.Ordinal);
-            var seenIndexes = new bool[count];
-            var mapEnd = stream.Length - dataBytes;
-            for (var index = 0; index < count; index++)
-            {
-                var key = reader.ReadString();
-                var valueIndex = reader.ReadInt32();
-                if (stream.Position > mapEnd || (uint)valueIndex >= (uint)count ||
-                    seenIndexes[valueIndex] || !incomingIndexes.TryAdd(key, valueIndex))
-                    throw new InvalidDataException("Invalid DragonData value mapping.");
-                seenIndexes[valueIndex] = true;
-            }
-
-            var incomingValues = new T[count];
-            var bytes = MemoryMarshal.AsBytes(incomingValues.AsSpan());
-            while (!bytes.IsEmpty)
-            {
-                var read = stream.Read(bytes);
-                if (read == 0)
-                    throw new EndOfStreamException("Incomplete DragonData value array.");
-                bytes = bytes.Slice(read);
-            }
-            indexes = incomingIndexes;
-            values = incomingValues;
-        }
-
-        internal override void ReplaceData(Subcontainer replacement)
+        internal sealed override void ReplaceData(Subcontainer replacement)
         {
             var typed = (Subcontainer<T>)replacement;
             indexes = typed?.indexes;
@@ -295,7 +246,7 @@ namespace Kekchpek.DragonData
             values = typed?.values ?? Array.Empty<T>();
         }
 
-        internal override void MergeFrom(Subcontainer incoming)
+        internal sealed override void MergeFrom(Subcontainer incoming)
         {
             var typed = (Subcontainer<T>)incoming;
             if (typed.indexes == null)
@@ -308,18 +259,11 @@ namespace Kekchpek.DragonData
             }
         }
 
-        internal Subcontainer<TOut> Convert<TOut>(Func<T, TOut> converter) where TOut : unmanaged
+        internal void SetLoadedData(Dictionary<string, int> loadedIndexes, T[] loadedValues)
         {
-            var converted = new Subcontainer<TOut>();
-            if (indexes == null)
-                return converted;
-            var result = new TOut[Count];
-            for (var index = 0; index < result.Length; index++)
-                result[index] = converter(values[index]);
-            // The isolated source is discarded after migration. Its validated mapping belongs to the result.
-            converted.indexes = indexes;
-            converted.values = result;
-            return converted;
+            indexes = loadedIndexes;
+            values = loadedValues;
+            namesByIndex = null;
         }
 
         internal void EnsureValue(string name, in T defaultValue)
@@ -471,6 +415,7 @@ namespace Kekchpek.DragonData
                         if (observing)
                         {
                             observing = false;
+                            previous = default;
                             Source.Disconnect(onChanged);
                             continue;
                         }
@@ -485,6 +430,7 @@ namespace Kekchpek.DragonData
                         catch
                         {
                             observing = false;
+                            previous = default;
                             try
                             {
                                 Source.Disconnect(onChanged);
@@ -537,6 +483,86 @@ namespace Kekchpek.DragonData
                 if (index >= 0)
                     target.SetCore(name, index, in value, force: true);
             }
+        }
+    }
+
+    internal sealed class UnmanagedSubcontainer<T> : Subcontainer<T>
+    {
+        [Preserve]
+        public UnmanagedSubcontainer()
+        {
+            if (!typeof(T).IsValueType || !UnsafeUtility.IsUnmanaged<T>())
+                throw new NotSupportedException($"DragonData cannot store '{typeof(T)}' as raw values.");
+        }
+
+        internal override TypeMetadata Metadata => TypeMetadata.For<T>();
+
+        internal override void Write(BinaryWriter writer)
+        {
+            var count = Count;
+            writer.Write(count);
+            if (count == 0)
+                return;
+            foreach (var pair in Indexes)
+            {
+                writer.Write(pair.Key);
+                writer.Write(pair.Value);
+            }
+
+            // The constructor ensures the typed array contains no managed references.
+            ref var first = ref UnsafeUtility.As<T, byte>(ref MemoryMarshal.GetReference(Values));
+            var bytes = MemoryMarshal.CreateReadOnlySpan(ref first, checked(count * Metadata.Size));
+            writer.BaseStream.Write(bytes);
+        }
+
+        internal override void Read(BinaryReader reader)
+        {
+            var count = reader.ReadInt32();
+            var stream = reader.BaseStream;
+            var dataBytes = (long)count * Metadata.Size;
+            if (count < 0 || dataBytes > int.MaxValue || dataBytes + count * 5L > stream.Length - stream.Position)
+                throw new InvalidDataException("Invalid DragonData value count.");
+            if (count == 0)
+                return;
+
+            var incomingIndexes = new Dictionary<string, int>(count, StringComparer.Ordinal);
+            var seenIndexes = new bool[count];
+            var mapEnd = stream.Length - dataBytes;
+            for (var index = 0; index < count; index++)
+            {
+                var key = reader.ReadString();
+                var valueIndex = reader.ReadInt32();
+                if (stream.Position > mapEnd || (uint)valueIndex >= (uint)count ||
+                    seenIndexes[valueIndex] || !incomingIndexes.TryAdd(key, valueIndex))
+                    throw new InvalidDataException("Invalid DragonData value mapping.");
+                seenIndexes[valueIndex] = true;
+            }
+
+            var incomingValues = new T[count];
+            ref var first = ref UnsafeUtility.As<T, byte>(ref incomingValues[0]);
+            var bytes = MemoryMarshal.CreateSpan(ref first, (int)dataBytes);
+            while (!bytes.IsEmpty)
+            {
+                var read = stream.Read(bytes);
+                if (read == 0)
+                    throw new EndOfStreamException("Incomplete DragonData value array.");
+                bytes = bytes.Slice(read);
+            }
+            SetLoadedData(incomingIndexes, incomingValues);
+        }
+
+        internal UnmanagedSubcontainer<TOut> Convert<TOut>(Func<T, TOut> converter) where TOut : unmanaged
+        {
+            var converted = new UnmanagedSubcontainer<TOut>();
+            if (Indexes == null)
+                return converted;
+            var source = Values;
+            var result = new TOut[source.Length];
+            for (var index = 0; index < result.Length; index++)
+                result[index] = converter(source[index]);
+            // The isolated source is discarded after migration. Its validated mapping belongs to the result.
+            converted.SetLoadedData(Indexes, result);
+            return converted;
         }
     }
 }
