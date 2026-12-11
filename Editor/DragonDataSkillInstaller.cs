@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.PackageManager;
 using UnityEngine;
@@ -10,12 +11,11 @@ namespace Kekchpek.DragonData.Editor
     [InitializeOnLoad]
     internal static class DragonDataSkillInstaller
     {
-        private const string PackageName = "com.kekchpek.dragon-data";
-        private const string PreferencePrefix = PackageName + ".skill.";
-        private const string PromptedVersionKey = PreferencePrefix + "promptedVersion";
-        private const string DialogTitle = "DragonData Skill";
-
-        private static string previousRegisteredVersion;
+        private static readonly Skill[] Skills =
+        {
+            new Skill("com.kekchpek.dragon-data", "dragondata", "Dragon Data"),
+            new Skill("com.kekchpek.dragon-data.networking", "dragondata-networking", "Dragon Data Networking")
+        };
 
         static DragonDataSkillInstaller()
         {
@@ -28,42 +28,51 @@ namespace Kekchpek.DragonData.Editor
 
         private static void OnPackagesRegistered(PackageRegistrationEventArgs changes)
         {
-            foreach (var package in changes.changedFrom)
+            foreach (var skill in Skills)
             {
-                if (package.name != PackageName)
-                    continue;
-
-                previousRegisteredVersion = package.version;
-                ScheduleCheck();
-                return;
-            }
-
-            foreach (var package in changes.added)
-            {
-                if (package.name != PackageName)
-                    continue;
-
-                ScheduleCheck();
-                return;
+                var previousPackage = changes.changedFrom.FirstOrDefault(package => package.name == skill.PackageName);
+                if (previousPackage != null)
+                {
+                    skill.PreviousRegisteredVersion ??= previousPackage.version;
+                    ScheduleCheck();
+                }
+                else if (changes.added.Any(package => package.name == skill.PackageName))
+                {
+                    ScheduleCheck();
+                }
             }
         }
 
         private static void ScheduleCheck()
         {
-            EditorApplication.delayCall -= CheckForSkill;
-            EditorApplication.delayCall += CheckForSkill;
+            EditorApplication.delayCall -= CheckForSkills;
+            EditorApplication.delayCall += CheckForSkills;
         }
 
-        private static void CheckForSkill()
+        private static void CheckForSkills()
         {
-            var package = PackageInfo.FindForAssembly(typeof(DragonDataSkillInstaller).Assembly);
+            var projectRoot = Path.GetDirectoryName(Application.dataPath);
+            foreach (var skill in Skills)
+                CheckForSkill(projectRoot, skill);
+        }
+
+        private static void CheckForSkill(string projectRoot, Skill skill)
+        {
+            var previousRegisteredVersion = skill.PreviousRegisteredVersion;
+            skill.PreviousRegisteredVersion = null;
+            var package = PackageInfo.FindForPackageName(skill.PackageName);
             if (package == null || string.IsNullOrEmpty(package.version))
                 return;
 
-            var projectRoot = Path.GetDirectoryName(Application.dataPath);
+            var templatePath = Path.Combine(package.resolvedPath, "SKILL_TEMPLATE.md");
+            if (!File.Exists(templatePath))
+                return;
+
+            var skillPath = GetSkillPath(projectRoot, skill.FolderName);
             var version = package.version;
-            var acknowledgedKey = PreferencePrefix + "acknowledgedVersion:" + projectRoot;
-            var dismissedKey = PreferencePrefix + "dismissedVersion:" + projectRoot;
+            var promptedKey = skill.PreferencePrefix + "promptedVersion";
+            var acknowledgedKey = skill.PreferencePrefix + "acknowledgedVersion:" + projectRoot;
+            var dismissedKey = skill.PreferencePrefix + "dismissedVersion:" + projectRoot;
             var acknowledgedVersion = EditorPrefs.GetString(acknowledgedKey);
             if (string.IsNullOrEmpty(acknowledgedVersion))
             {
@@ -71,34 +80,32 @@ namespace Kekchpek.DragonData.Editor
                 acknowledgedVersion = previousRegisteredVersion ?? version;
                 EditorPrefs.SetString(acknowledgedKey, acknowledgedVersion);
             }
-            previousRegisteredVersion = null;
-
             var dismissedVersion = EditorPrefs.GetString(dismissedKey);
             if (!string.IsNullOrEmpty(dismissedVersion) && dismissedVersion != version)
                 EditorPrefs.DeleteKey(dismissedKey);
 
-            if (SessionState.GetString(PromptedVersionKey, "") == version ||
-                !ShouldPrompt(projectRoot, version, dismissedVersion, acknowledgedVersion))
+            if (SessionState.GetString(promptedKey, "") == version ||
+                !ShouldPrompt(skillPath, version, dismissedVersion, acknowledgedVersion))
                 return;
 
-            SessionState.SetString(PromptedVersionKey, version);
-            var hasSkill = File.Exists(GetSkillPath(projectRoot));
+            SessionState.SetString(promptedKey, version);
+            var hasSkill = File.Exists(skillPath);
+            var dialogTitle = $"{skill.DisplayName} Skill";
             var message = hasSkill
-                ? $"DragonData {version} includes a skill update. Install it to replace this project's existing DragonData skill."
-                : "Install the DragonData skill in this project to give coding agents guidance on using DragonData.";
+                ? $"{skill.DisplayName} {version} includes a skill update. Install it to replace this project's existing skill."
+                : $"Install the {skill.DisplayName} skill in this project to give coding agents guidance on using the package.";
 
-            switch (EditorUtility.DisplayDialogComplex(DialogTitle, message, "Install", "Close", "Don't Ask Again"))
+            switch (EditorUtility.DisplayDialogComplex(dialogTitle, message, "Install", "Close", "Don't Ask Again"))
             {
                 case 0:
                     try
                     {
-                        Install(projectRoot, Path.Combine(package.resolvedPath, "SKILL_TEMPLATE.md"),
-                            replaceExisting: hasSkill);
+                        Install(skillPath, templatePath, replaceExisting: hasSkill);
                     }
                     catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                     {
-                        Debug.LogWarning($"DragonData could not install its project skill: {error.Message}");
-                        EditorUtility.DisplayDialog(DialogTitle,
+                        Debug.LogWarning($"{skill.DisplayName} could not install its project skill: {error.Message}");
+                        EditorUtility.DisplayDialog(dialogTitle,
                             "The skill could not be installed. Check the Unity Console for details.", "Close");
                         return;
                     }
@@ -113,18 +120,17 @@ namespace Kekchpek.DragonData.Editor
             EditorPrefs.SetString(acknowledgedKey, version);
         }
 
-        internal static bool ShouldPrompt(string projectRoot, string packageVersion, string dismissedVersion,
+        internal static bool ShouldPrompt(string skillPath, string packageVersion, string dismissedVersion,
             string previousVersion)
             => packageVersion != dismissedVersion &&
                ((!string.IsNullOrEmpty(previousVersion) && previousVersion != packageVersion) ||
-                !File.Exists(GetSkillPath(projectRoot)));
+                !File.Exists(skillPath));
 
-        internal static string GetSkillPath(string projectRoot)
-            => Path.Combine(projectRoot, ".agents", "skills", "dragondata", "SKILL.md");
+        internal static string GetSkillPath(string projectRoot, string skillName)
+            => Path.Combine(projectRoot, ".agents", "skills", skillName, "SKILL.md");
 
-        internal static bool Install(string projectRoot, string templatePath, bool replaceExisting = false)
+        internal static bool Install(string skillPath, string templatePath, bool replaceExisting = false)
         {
-            var skillPath = GetSkillPath(projectRoot);
             if (!replaceExisting && File.Exists(skillPath))
                 return false;
 
@@ -147,6 +153,23 @@ namespace Kekchpek.DragonData.Editor
             finally
             {
                 File.Delete(temporaryPath);
+            }
+        }
+
+        private sealed class Skill
+        {
+            internal readonly string PackageName;
+            internal readonly string FolderName;
+            internal readonly string DisplayName;
+            internal readonly string PreferencePrefix;
+            internal string PreviousRegisteredVersion;
+
+            internal Skill(string packageName, string folderName, string displayName)
+            {
+                PackageName = packageName;
+                FolderName = folderName;
+                DisplayName = displayName;
+                PreferencePrefix = packageName + ".skill.";
             }
         }
     }

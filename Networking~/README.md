@@ -4,14 +4,20 @@ DragonData Networking synchronizes named DragonData containers over TCP. It also
 
 ## Install
 
-DragonData Networking 0.1.0 requires Unity 6.2 or later. To install it with DragonData 0.6.0 from Git, add both entries to `dependencies` in `Packages/manifest.json`.
+DragonData Networking 0.1.1 requires Unity 6.2 or later. To install it with DragonData 0.6.1 from Git, add both entries to `dependencies` in `Packages/manifest.json`.
 
 ```json
 {
-  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.0",
-  "com.kekchpek.dragon-data.networking": "https://github.com/kekchpek/DragonData.git?path=/Networking~#v0.5.0"
+  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.1",
+  "com.kekchpek.dragon-data.networking": "https://github.com/kekchpek/DragonData.git?path=/Networking~#v0.6.1"
 }
 ```
+
+### Install the Dragon Data Networking skill
+
+The Unity editor offers to copy the networking skill into `.agents/skills/dragondata-networking/SKILL.md` in the project root. It checks when Unity opens and when the networking package is installed or updated. **Install** copies the template and replaces the file when updating an existing skill. **Close** dismisses the prompt for the current editor session. **Don't Ask Again** suppresses this prompt until the networking package version changes.
+
+To install or refresh manually, copy `SKILL_TEMPLATE.md` from the networking package root (`Networking~/SKILL_TEMPLATE.md` in the repository) to `.agents/skills/dragondata-networking/SKILL.md`.
 
 ## Start a server or client
 

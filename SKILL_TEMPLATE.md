@@ -3,21 +3,19 @@ name: dragondata
 description: Подключение и использование DragonData в Unity-проектах. Работа с Bindable и Mutable, синхронизацией Transform и Rigidbody, временными и вычисляемыми значениями, списками BindableList, пакетной записью, сохранениями и миграциями.
 ---
 
-# DragonData
+# Dragon Data Skill Template
 
 ## Подключение к Unity
 
 Найдите пакет `com.kekchpek.dragon-data` в `Packages/manifest.json` или `Packages/com.kekchpek.dragon-data`. Для Git-зависимости точный коммит указан в `Packages/packages-lock.json`. Сверяйте примеры с README и публичным API установленного пакета. Для встроенного пакета его файлы лежат в `Packages/com.kekchpek.dragon-data`, для Git-зависимости — в каталоге пакета в `Library/PackageCache`.
 
-DragonData 0.6.0 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.6.0`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
+DragonData 0.6.1 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.6.1`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
 
 ```text
-"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.0"
+"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.1"
 ```
 
-При открытии Unity и при установке или обновлении DragonData редактор проверяет `.agents/skills/dragondata/SKILL.md` в корне проекта. Окно появляется, если файла нет или версия пакета изменилась. Если при первой проверке файл уже есть, он считается актуальным.
-
-**Install** копирует скил из пакета и при обновлении заменяет существующий `SKILL.md`. **Close** закрывает окно до следующего запуска редактора, а **Don't Ask Again** скрывает предложение для этого проекта до смены версии пакета. Для ручной установки скопируйте `SKILL_TEMPLATE.md` из пакета в `.agents/skills/dragondata/SKILL.md`.
+Для ручной установки скилла скопируйте `SKILL_TEMPLATE.md` из пакета в `.agents/skills/dragondata/SKILL.md` в корне проекта.
 
 ## Данные и подписки
 
@@ -70,7 +68,6 @@ body.Unbind(ballRigidbody);
 
 - Для доступа к общему окружению статического API используйте `DragonData.SharedEnvironment`. `GetContainerRevision(name)` позволяет определить, изменился ли именованный контейнер.
 - `CaptureContainer(name)` создаёт снимок `unmanaged`-значений и списков. `ApplyContainerSnapshots(snapshots)` проверяет снимки, устанавливает их вместе и затем уведомляет подписчиков. Существующие дескрипторы, списки и активные слоты сохранений сохраняются. Для записи `ISaveableObject` используйте API сохранений.
-- Для синхронизации контейнеров добавьте в `dependencies` пакет `com.kekchpek.dragon-data.networking` с адресом `https://github.com/kekchpek/DragonData.git?path=/Networking~#v0.5.0`. В Play Mode используйте `DragonDataNetwork.StartServer(port, containers)` на сервере и `DragonDataNetwork.ConnectAsync(host, port, containers)` на клиенте. Данные на сервере меняются обычными методами `DragonData`. Подключайте контейнеры с `unmanaged`-значениями и списками и используйте совместимые раскладки типов на обеих сторонах.
 
 ## Сохраняемые классы
 

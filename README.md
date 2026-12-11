@@ -10,19 +10,25 @@ DragonData requires Unity 6.2 or later. Run this command from your Unity project
 openupm add com.kekchpek.dragon-data
 ```
 
-You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.6.0`.
+You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.6.1`.
 
 For container synchronization over TCP, see the [DragonData Networking installation instructions](Networking~/README.md#install).
 
-### Install the DragonData skill
+### Install the Dragon Data skill
 
-The editor installer in the current package source checks for `.agents/skills/dragondata/SKILL.md` in the project root when Unity opens and when DragonData is installed or updated. It prompts when the file is missing or the package version changes. A skill already present on the first check is treated as current.
+The Unity editor offers to install the Dragon Data skill to `.agents/skills/dragondata/SKILL.md` in the project root. It checks when Unity opens and when the package is installed or updated. It prompts when the file is missing or the package version changes. A skill already present on the first check is treated as current.
 
 - **Install** copies the packaged skill into the project. When the prompt offers an update, choosing **Install** replaces the existing `SKILL.md`.
 - **Close** dismisses the prompt for the current editor session.
 - **Don't Ask Again** suppresses the prompt for this project until the DragonData package version changes.
 
-To install manually, copy the package's `SKILL_TEMPLATE.md` to `.agents/skills/dragondata/SKILL.md` in the project root.
+To install or refresh the skill manually, copy the core package's `SKILL_TEMPLATE.md` to `.agents/skills/dragondata/SKILL.md` in the project root.
+
+Unity offers a separate skill when DragonData Networking 0.1.1 or later is installed. [Install the Dragon Data Networking skill](Networking~/README.md#install-the-dragon-data-networking-skill)
+
+## Changes in 0.6.1
+
+- Install the Dragon Data and Dragon Data Networking skills separately in each Unity project. The networking skill includes a pattern for synchronizing game entities by ID.
 
 ## Changes in 0.6.0
 

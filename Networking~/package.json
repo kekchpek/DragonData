@@ -1,11 +1,11 @@
 {
   "name": "com.kekchpek.dragon-data.networking",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "DragonData Networking",
   "description": "TCP container synchronization and an explicit client prediction API for DragonData.",
   "unity": "6000.2",
   "license": "MIT",
   "dependencies": {
-    "com.kekchpek.dragon-data": "0.5.0"
+    "com.kekchpek.dragon-data": "0.6.1"
   }
 }
