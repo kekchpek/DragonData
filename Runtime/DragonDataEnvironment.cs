@@ -1,27 +1,71 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 
 namespace Kekchpek.DragonData
 {
     /// <summary>Owns a set of DragonData containers and their save files.</summary>
-    public sealed class DragonDataEnvironment
+    public sealed partial class DragonDataEnvironment
     {
         private const string NoSaveContainerName = "__NO_SAVE_CONTAINER__";
+        private const string DirectWriteError = "DragonData cannot change data directly while a batch is active. Use the active batch.";
 
         private readonly Dictionary<string, Container> containers = new Dictionary<string, Container>(StringComparer.Ordinal);
         private readonly Dictionary<string, Func<Subcontainer>> factories = new Dictionary<string, Func<Subcontainer>>(StringComparer.Ordinal);
         private readonly Dictionary<Type, Func<Subcontainer, Subcontainer>> converters = new Dictionary<Type, Func<Subcontainer, Subcontainer>>();
         private readonly SaveStorage storage;
-        private Dictionary<string, Func<IHyperList>> listFactories;
+        private Dictionary<string, Func<IBindableList>> listFactories;
+        private DragonDataBatch activeBatch;
 
         public DragonDataEnvironment() : this(SaveStorage.DefaultDirectory) { }
 
         public DragonDataEnvironment(string saveDirectory)
         {
             storage = new SaveStorage(saveDirectory);
+        }
+
+        /// <summary>Starts the single write batch for this environment.</summary>
+        /// <exception cref="InvalidOperationException">A batch is already active. The attempt also logs a Unity error.</exception>
+        public DragonDataBatch BeginBatch()
+        {
+            if (activeBatch != null)
+            {
+                const string message = "DragonData already has an active batch in this environment.";
+                Debug.LogError(message);
+                throw new InvalidOperationException(message);
+            }
+            activeBatch = new DragonDataBatch(this);
+            return activeBatch;
+        }
+
+        /// <summary>Whether this environment has an open write batch.</summary>
+        public bool HasActiveBatch => activeBatch != null;
+
+        internal bool IsActiveBatch(DragonDataBatch batch) => ReferenceEquals(activeBatch, batch);
+
+        internal void EndBatch(DragonDataBatch batch)
+        {
+            if (IsActiveBatch(batch))
+                activeBatch = null;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool RejectDirectWrite()
+        {
+            if (activeBatch == null)
+                return false;
+            Debug.LogError(DirectWriteError);
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void RequireDirectWrite()
+        {
+            if (RejectDirectWrite())
+                throw new InvalidOperationException(DirectWriteError);
         }
 
         /// <summary>Gets an in-memory handle and initializes a missing entry to the type's default.</summary>
@@ -64,17 +108,23 @@ namespace Kekchpek.DragonData
         /// <summary>Removes an existing entry from memory and returns whether it was present.</summary>
         /// <remarks>Call Save to persist the removal. Call GetValue or GetReferenceValue to create the entry again.</remarks>
         public bool RemoveValue<T>(string containerName, string dataName)
-            => FindSubcontainer<T>(containerName, dataName)?.RemoveValue(dataName) == true;
+            => !RejectDirectWrite() && FindSubcontainer<T>(containerName, dataName)?.RemoveValue(dataName) == true;
 
         /// <summary>Gets the shared list for this container, element type and name, creating it empty if needed.</summary>
-        /// <remarks>Loading the container replaces the list contents in place.</remarks>
-        public HyperList<T> GetList<T>(string containerName, string listName) where T : unmanaged
+        /// <remarks>Loading the container replaces the list contents in place and publishes a reset.</remarks>
+        public BindableList<T> GetList<T>(string containerName, string listName) where T : unmanaged
         {
             ValidateEntryNames(containerName, listName, nameof(listName));
+            if (activeBatch != null)
+            {
+                if (containers.TryGetValue(containerName, out var existing) && existing.FindList<T>(listName) is { } list)
+                    return list;
+                RequireDirectWrite();
+            }
             var container = GetOrCreateContainer(containerName);
-            listFactories ??= new Dictionary<string, Func<IHyperList>>(StringComparer.Ordinal);
+            listFactories ??= new Dictionary<string, Func<IBindableList>>(StringComparer.Ordinal);
             RegisterFactory(listFactories, ListFactory<T>.Name, ListFactory<T>.Create);
-            return container.GetList<T>(listName);
+            return container.GetList<T>(listName, this);
         }
 
         public void SetConverter<T1, T2>(Func<T1, T2> converter) where T1 : unmanaged where T2 : unmanaged
@@ -89,22 +139,28 @@ namespace Kekchpek.DragonData
 
         public void Load(string containerName, string saveName)
         {
-            if (containerName == NoSaveContainerName)
+            if (containerName == NoSaveContainerName || RejectDirectWrite())
                 return;
 
             SaveStorage.ValidateName(containerName, nameof(containerName));
             SaveStorage.ValidateName(saveName, nameof(saveName));
             var existing = containers.TryGetValue(containerName, out var container);
             container ??= new Container();
+            IEnumerable<IBindableList> resetLists = null;
             try
             {
-                if (storage.Load(containerName, saveName, stream => container.Load(stream, saveName, this)) && !existing)
+                if (storage.Load(containerName, saveName, stream => resetLists = container.Load(stream, saveName, this)) && !existing)
                     containers.Add(containerName, container);
             }
             catch (Exception error)
             {
                 Debug.LogError($"DragonData could not load '{containerName}/{saveName}': {error.Message}");
+                return;
             }
+
+            if (resetLists != null)
+                foreach (var list in resetLists)
+                    list.NotifyReset();
         }
 
         public void Save(string containerName)
@@ -166,9 +222,9 @@ namespace Kekchpek.DragonData
             throw new InvalidDataException($"DragonData saveable object type '{typeName}' is unavailable.");
         }
 
-        internal IHyperList CreateHyperList(TypeMetadata metadata)
+        internal IBindableList CreateBindableList(TypeMetadata metadata)
         {
-            IHyperList result;
+            IBindableList result;
             if (listFactories != null && listFactories.TryGetValue(metadata.TypeName, out var factory))
             {
                 result = factory();
@@ -176,10 +232,11 @@ namespace Kekchpek.DragonData
             else
             {
                 var type = RequirePersistedType(metadata.TypeName);
-                result = (IHyperList)Activator.CreateInstance(typeof(HyperList<>).MakeGenericType(type));
+                result = (IBindableList)Activator.CreateInstance(typeof(BindableList<>).MakeGenericType(type));
             }
             if (!result.Metadata.Matches(metadata))
                 throw new InvalidDataException($"Saved metadata does not match DragonData list element type '{metadata.TypeName}'.");
+            result.Environment = this;
             return result;
         }
 
@@ -196,12 +253,15 @@ namespace Kekchpek.DragonData
             ValidateEntryNames(containerName, dataName, nameof(dataName));
             containers.TryGetValue(containerName, out var container);
             var subcontainer = container?.FindSubcontainer<T>();
+            if (activeBatch != null && (subcontainer == null || !subcontainer.TryGetValue(dataName, out _)))
+                RequireDirectWrite();
             if (subcontainer == null)
             {
                 container ??= GetOrCreateContainer(containerName);
                 if (registerFactory)
                     RegisterFactory(factories, typeof(T).FullName, create);
                 subcontainer = container.GetSubcontainer(create);
+                subcontainer.Environment = this;
             }
             subcontainer.EnsureValue(dataName, in defaultValue);
             return new Mutable<T>(subcontainer, dataName, in defaultValue);
@@ -337,7 +397,7 @@ namespace Kekchpek.DragonData
         private static class ListFactory<T> where T : unmanaged
         {
             internal static readonly string Name = typeof(T).FullName;
-            internal static readonly Func<IHyperList> Create = () => new HyperList<T>();
+            internal static readonly Func<IBindableList> Create = () => new BindableList<T>();
         }
     }
 }

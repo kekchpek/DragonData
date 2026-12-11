@@ -7,12 +7,18 @@ namespace Kekchpek.DragonData
     {
         private static DragonDataEnvironment Environment => Shared.Instance;
 
+        /// <summary>The environment used by the static DragonData API.</summary>
+        public static DragonDataEnvironment SharedEnvironment => Environment;
+
         private static class Shared
         {
             internal static readonly DragonDataEnvironment Instance = new DragonDataEnvironment();
 
             static Shared() { }
         }
+
+        /// <inheritdoc cref="DragonDataEnvironment.BeginBatch"/>
+        public static DragonDataBatch BeginBatch() => Environment.BeginBatch();
 
         /// <inheritdoc cref="DragonDataEnvironment.GetValue{T}(string)"/>
         public static Mutable<T> GetValue<T>(string dataName) where T : unmanaged
@@ -48,7 +54,7 @@ namespace Kekchpek.DragonData
             => Environment.RemoveValue<T>(containerName, dataName);
 
         /// <inheritdoc cref="DragonDataEnvironment.GetList{T}"/>
-        public static HyperList<T> GetList<T>(string containerName, string listName) where T : unmanaged
+        public static BindableList<T> GetList<T>(string containerName, string listName) where T : unmanaged
             => Environment.GetList<T>(containerName, listName);
 
         public static void SetConverter<T1, T2>(Func<T1, T2> converter) where T1 : unmanaged where T2 : unmanaged

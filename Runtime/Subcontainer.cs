@@ -10,12 +10,15 @@ namespace Kekchpek.DragonData
     internal abstract class Subcontainer
     {
         internal static readonly Encoding TextEncoding = new UTF8Encoding(false, true);
+        internal DragonDataEnvironment Environment { get; set; }
+        internal Container Container { get; set; }
         internal abstract Type DataType { get; }
         internal virtual TypeMetadata Metadata => throw new NotSupportedException("This DragonData subcontainer has no raw value layout.");
         internal abstract int Count { get; }
         internal virtual void Read(BinaryReader reader) => throw new NotSupportedException("This DragonData subcontainer is in-memory only.");
         internal virtual void Write(BinaryWriter writer) => throw new NotSupportedException("This DragonData subcontainer is in-memory only.");
         internal abstract void ReplaceData(Subcontainer replacement);
+        internal abstract Action PrepareSnapshotNotification(Subcontainer replacement);
         internal abstract void MergeFrom(Subcontainer incoming);
         internal abstract bool DependsOn(string name, Subcontainer target, string targetName);
         internal abstract void ConnectComputed(string name, Action handler);
@@ -91,6 +94,7 @@ namespace Kekchpek.DragonData
             values[lastIndex] = default;
             if (namesByIndex != null)
                 namesByIndex[lastIndex] = null;
+            Container?.MarkChanged();
 
             // Unbinding can call user code, so the stored data must already be consistent.
             StopProxying(name);
@@ -99,10 +103,31 @@ namespace Kekchpek.DragonData
 
         internal void Set(string name, in T value, bool force)
         {
+            if (Environment?.RejectDirectWrite() == true)
+                return;
             var index = RequireIndex(name);
             if (StopProxying(name))
+            {
+                if (Environment?.RejectDirectWrite() == true)
+                    return;
                 index = RequireIndex(name);
+            }
             SetCore(name, index, in value, force);
+        }
+
+        internal int PrepareBatchWrite(string name, in T value, out T previous)
+        {
+            var index = RequireIndex(name);
+            if (proxies?.ContainsKey(name) == true)
+                throw new InvalidOperationException($"DragonData cannot batch a write to proxied value '{name}'. Stop the proxy before opening the batch.");
+            previous = values[index];
+            return ValueComparer.Equals(previous, value) ? -1 : index;
+        }
+
+        internal void ApplyBatchWrite(int index, in T value)
+        {
+            values[index] = value;
+            Container?.MarkChanged();
         }
 
         internal void Bind(string name, in T defaultValue, Action handler, bool callImmediately)
@@ -189,10 +214,14 @@ namespace Kekchpek.DragonData
 
         internal void Proxy(string name, Bindable<T> source)
         {
+            if (Environment?.RejectDirectWrite() == true)
+                return;
             RequireIndex(name);
             ValidateSource(name, source);
             if (StopProxying(name))
             {
+                if (Environment?.RejectDirectWrite() == true)
+                    return;
                 RequireIndex(name);
                 ValidateSource(name, source);
             }
@@ -245,6 +274,42 @@ namespace Kekchpek.DragonData
             values = typed?.values ?? Array.Empty<T>();
         }
 
+        internal sealed override Action PrepareSnapshotNotification(Subcontainer replacement)
+        {
+            if ((blindHandlers?.Count ?? 0) == 0 && (changeHandlers?.Count ?? 0) == 0 &&
+                (fullHandlers?.Count ?? 0) == 0 && (refHandlers?.Count ?? 0) == 0)
+                return null;
+
+            var observed = new HashSet<string>(StringComparer.Ordinal);
+            if (blindHandlers != null)
+                observed.UnionWith(blindHandlers.Keys);
+            if (changeHandlers != null)
+                observed.UnionWith(changeHandlers.Keys);
+            if (fullHandlers != null)
+                observed.UnionWith(fullHandlers.Keys);
+            if (refHandlers != null)
+                observed.UnionWith(refHandlers.Keys);
+
+            var incoming = (Subcontainer<T>)replacement;
+            List<(string Name, T Previous, T Current)> changes = null;
+            foreach (var name in observed)
+            {
+                var previousPresent = TryGetValue(name, out var previous);
+                T current = default;
+                var currentPresent = incoming != null && incoming.TryGetValue(name, out current);
+                if (previousPresent != currentPresent || !ValueComparer.Equals(previous, current))
+                    (changes ??= new List<(string, T, T)>()).Add((name, previous, current));
+            }
+            if (changes == null)
+                return null;
+
+            return () =>
+            {
+                foreach (var change in changes)
+                    NotifyChange(change.Name, change.Previous, change.Current);
+            };
+        }
+
         internal sealed override void MergeFrom(Subcontainer incoming)
         {
             var typed = (Subcontainer<T>)incoming;
@@ -282,6 +347,7 @@ namespace Kekchpek.DragonData
             values[index] = defaultValue;
             if (namesByIndex != null)
                 namesByIndex[index] = name;
+            Container?.MarkChanged();
         }
 
         private int FindIndex(string name) => indexes != null && indexes.TryGetValue(name, out var index) ? index : -1;
@@ -312,11 +378,18 @@ namespace Kekchpek.DragonData
             var previous = values[index];
             if (!force && ValueComparer.Equals(previous, value))
                 return;
+            // A custom equality comparer can open a batch before the assignment.
+            if (Environment is { HasActiveBatch: true } owner)
+            {
+                owner.RejectDirectWrite();
+                return;
+            }
             values[index] = value;
+            Container?.MarkChanged();
             NotifyChange(name, in previous, in value);
         }
 
-        private void NotifyChange(string name, in T previous, in T value)
+        internal void NotifyChange(string name, in T previous, in T value)
         {
             if (blindHandlers != null && blindHandlers.TryGetValue(name, out var blind))
                 foreach (var handler in blind)

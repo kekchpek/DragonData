@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
@@ -8,7 +9,7 @@ using UnityEngine.TestTools;
 
 namespace Kekchpek.DragonData.Tests
 {
-    public sealed class HyperListTests
+    public sealed class BindableListTests
     {
         private string directory;
         private DragonDataEnvironment environment;
@@ -16,7 +17,7 @@ namespace Kekchpek.DragonData.Tests
         [SetUp]
         public void SetUp()
         {
-            directory = Path.Combine(Path.GetTempPath(), $"dragondata-hyperlist-{Guid.NewGuid():N}");
+            directory = Path.Combine(Path.GetTempPath(), $"dragondata-bindablelist-{Guid.NewGuid():N}");
             environment = new DragonDataEnvironment(directory);
         }
 
@@ -30,13 +31,12 @@ namespace Kekchpek.DragonData.Tests
         [Test]
         public void MutableArrayOperationsPreserveOrderUntilSwapRemoval()
         {
-            var list = new HyperList<int>();
+            var list = new BindableList<int>();
             list.AddRange(new[] { 1, 3, 5 });
             list.Insert(1, 2);
             list.InsertRange(3, new[] { 4, 6 });
             list.Add(7);
-            list.GetRef(4) = 5;
-            list.GetSpan()[5] = 6;
+            list.SetRange(4, new[] { 5, 6 });
             Assert.That(list.GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 1, 2, 3, 4, 5, 6, 7 }));
 
             Assert.That(list.Remove(2), Is.True);
@@ -65,7 +65,7 @@ namespace Kekchpek.DragonData.Tests
         [TestCase(16)]
         public void InsertingFromTheSameBufferUsesTheOriginalSpan(int capacity)
         {
-            var list = new HyperList<int>(capacity);
+            var list = new BindableList<int>(capacity);
             list.AddRange(new[] { 1, 2, 3, 4 });
 
             list.InsertRange(0, list.GetReadOnlySpan().Slice(2, 2));
@@ -74,13 +74,14 @@ namespace Kekchpek.DragonData.Tests
         }
 
         [Test]
-        public void ArrayConstructorAndCopyingExposeOnlyActiveItems()
+        public void ArrayConstructorCopiesInputAndCopyingExposesOnlyActiveItems()
         {
             var buffer = new[] { 1, 2, 3 };
-            var list = new HyperList<int>(buffer);
-            Assert.That(list.Buffer, Is.SameAs(buffer));
+            var list = new BindableList<int>(buffer);
+            buffer[0] = 9;
+            Assert.That(list[0], Is.EqualTo(1));
             list[1] = 10;
-            Assert.That(buffer[1], Is.EqualTo(10));
+            Assert.That(buffer[1], Is.EqualTo(2));
             list.TakeCopyFrom(new[] { 3, 1 });
 
             var copy = new int[2];
@@ -93,6 +94,106 @@ namespace Kekchpek.DragonData.Tests
             Assert.Throws<ArgumentOutOfRangeException>(() => list[list.Count] = 5);
             Assert.Throws<ArgumentOutOfRangeException>(() => list.Insert(list.Count + 1, 5));
             Assert.Throws<ArgumentOutOfRangeException>(() => list.RemoveAt(list.Count));
+            Assert.Throws<ArgumentOutOfRangeException>(() => list.SetRange(1, new[] { 7, 8 }));
+        }
+
+        [Test]
+        public void DirectEditsPublishTypedChangesAndRangeNotifications()
+        {
+            var list = new BindableList<int>(new[] { 10, 20, 30 });
+            var all = new List<BindableListChange<int>>();
+            var added = new List<BindableListChange<int>>();
+            var removed = new List<BindableListChange<int>>();
+            var replaced = new List<BindableListChange<int>>();
+            BindableListChangeHandler<int> collect = changes =>
+            {
+                Assert.That(changes.Length, Is.EqualTo(1));
+                all.Add(changes[0]);
+            };
+
+            list.Bind(collect);
+            list.BindAdded(added.Add);
+            list.BindRemoved(removed.Add);
+            list.BindReplaced(replaced.Add);
+            Assert.That(all, Is.Empty);
+
+            list.AddRange(new[] { 40, 50 });
+            list[1] = 20;
+            list.SetRange(2, new[] { 31, 41 });
+            list.SwapAndRemoveAt(0);
+            list.RemoveAt(1);
+            list.Clear();
+            list.Clear();
+            list.AddRange(Array.Empty<int>());
+
+            Assert.That(all.Count, Is.EqualTo(6));
+            Assert.That(added.Count, Is.EqualTo(1));
+            AssertChange(added[0], BindableListChangeKind.Add, 3, Array.Empty<int>(), new[] { 40, 50 });
+            Assert.That(replaced.Count, Is.EqualTo(2));
+            AssertChange(replaced[0], BindableListChangeKind.Replace, 1, new[] { 20 }, new[] { 20 });
+            AssertChange(replaced[1], BindableListChangeKind.Replace, 2, new[] { 30, 40 }, new[] { 31, 41 });
+            Assert.That(removed.Count, Is.EqualTo(3));
+            Assert.That(removed[0].Kind, Is.EqualTo(BindableListChangeKind.SwapRemove));
+            Assert.That(removed[0].Index, Is.Zero);
+            Assert.That(removed[0].OldItems.ToArray(), Is.EqualTo(new[] { 10 }));
+            Assert.That(removed[0].MovedFrom, Is.EqualTo(4));
+            Assert.That(removed[0].MovedItem, Is.EqualTo(50));
+            AssertChange(removed[1], BindableListChangeKind.Remove, 1, new[] { 20 }, Array.Empty<int>());
+            AssertChange(removed[2], BindableListChangeKind.Remove, 0, new[] { 50, 31, 41 }, Array.Empty<int>());
+
+            list.Unbind(collect);
+            list.UnbindAdded(added.Add);
+            list.UnbindRemoved(removed.Add);
+            list.UnbindReplaced(replaced.Add);
+            list.Add(1);
+            list[0] = 2;
+            list.RemoveAt(0);
+
+            Assert.That(all.Count, Is.EqualTo(6));
+            Assert.That(added.Count, Is.EqualTo(1));
+            Assert.That(removed.Count, Is.EqualTo(3));
+            Assert.That(replaced.Count, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void ReentrantEditPreservesPayloadAndNotificationOrder()
+        {
+            var list = new BindableList<int>(new[] { 10 });
+            var replacements = new List<int>();
+            list.Bind(changes =>
+            {
+                if (changes[0].NewItems[0] != 20)
+                    return;
+                list[0] = 30;
+                Assert.That(changes[0].NewItems[0], Is.EqualTo(20));
+            });
+            list.BindReplaced(change => replacements.Add(change.NewItems[0]));
+
+            list[0] = 20;
+
+            Assert.That(list[0], Is.EqualTo(30));
+            Assert.That(replacements, Is.EqualTo(new[] { 20, 30 }));
+        }
+
+        [Test]
+        public void WholeReplacementsNotifyExistingObserversToReadTheCurrentList()
+        {
+            var list = new BindableList<int>(new[] { 1, 2 });
+            var resets = new List<int[]>();
+            list.Bind(changes =>
+            {
+                Assert.That(changes.Length, Is.EqualTo(1));
+                Assert.That(changes[0].Kind, Is.EqualTo(BindableListChangeKind.Reset));
+                resets.Add(list.GetReadOnlySpan().ToArray());
+            });
+
+            list.TakeCopyFrom(new[] { 3, 4, 5 });
+            using var stream = new MemoryStream();
+            new BindableList<int>(new[] { 6, 7 }).Save(stream);
+            stream.Position = 0;
+            list.Load(stream);
+
+            Assert.That(resets, Is.EqualTo(new[] { new[] { 3, 4, 5 }, new[] { 6, 7 } }));
         }
 
         [Test]
@@ -134,6 +235,42 @@ namespace Kekchpek.DragonData.Tests
             Assert.That(restored.GetList<int>("Player", "предметы").GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 5, -2, 5 }));
             Assert.That(restored.GetValue<int>("Player", "предметы").Value, Is.EqualTo(68));
             Assert.That(restored.GetList<int>("Settings", "items")[0], Is.EqualTo(42));
+        }
+
+        [Test]
+        public void OldListBlocksLoadAndPublishResetAfterTheEntireContainerIsUpdated()
+        {
+            var storage = new SaveStorage(directory);
+            storage.Save("World", "legacy", stream =>
+            {
+                using var writer = new BinaryWriter(stream, Subcontainer.TextEncoding, leaveOpen: true);
+                writer.Write((byte)2);
+                writer.Write(BitConverter.IsLittleEndian);
+                WriteListHeader(writer, "items", 2);
+                writer.Write(17);
+                writer.Write(21);
+                WriteListHeader(writer, "other", 1);
+                writer.Write(55);
+            });
+
+            var list = environment.GetList<int>("World", "items");
+            var other = environment.GetList<int>("World", "other");
+            list.Add(1);
+            other.Add(2);
+            var resets = 0;
+            list.Bind(changes =>
+            {
+                Assert.That(changes.Length, Is.EqualTo(1));
+                Assert.That(changes[0].Kind, Is.EqualTo(BindableListChangeKind.Reset));
+                Assert.That(other[0], Is.EqualTo(55));
+                Assert.That(environment.GetList<int>("World", "items"), Is.SameAs(list));
+                resets++;
+            });
+
+            environment.Load("World", "legacy");
+
+            Assert.That(resets, Is.EqualTo(1));
+            Assert.That(list.GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 17, 21 }));
         }
 
         [Test]
@@ -216,6 +353,8 @@ namespace Kekchpek.DragonData.Tests
             var list = environment.GetList<int>("Player", "items");
             list.Add(10);
             var score = environment.GetValue<int>("Player", "score", 11);
+            var changesPublished = 0;
+            list.Bind(_ => changesPublished++);
             var storage = new SaveStorage(directory);
             storage.Save("Player", "bad", stream =>
             {
@@ -240,6 +379,7 @@ namespace Kekchpek.DragonData.Tests
 
             Assert.That(list.GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 10 }));
             Assert.That(score.Value, Is.EqualTo(11));
+            Assert.That(changesPublished, Is.Zero);
             environment.Save("Player");
             Assert.That(File.Exists(Path.Combine(directory, "Player_default.ddsave")), Is.True);
         }
@@ -266,15 +406,15 @@ namespace Kekchpek.DragonData.Tests
             using var stream = new MemoryStream();
             using var adapter = new NonSeekableStream(stream);
             adapter.WriteByte(42);
-            var first = new HyperList<int>(new[] { 3, -7, 3 });
+            var first = new BindableList<int>(new[] { 3, -7, 3 });
             first.Save(adapter);
-            var second = new HyperList<long>();
+            var second = new BindableList<long>();
             second.Save(adapter);
             adapter.WriteByte(43);
             stream.Position = 0;
 
             Assert.That(adapter.ReadByte(), Is.EqualTo(42));
-            var copy = new HyperList<int>();
+            var copy = new BindableList<int>();
             copy.Load(adapter);
             Assert.That(copy.GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 3, -7, 3 }));
             second.Add(4L);
@@ -288,19 +428,18 @@ namespace Kekchpek.DragonData.Tests
         public void TruncatedStandaloneLoadKeepsThePreviousBuffer(bool seekable)
         {
             using var stream = new MemoryStream();
-            new HyperList<int>(new[] { 8, 9 }).Save(stream);
+            new BindableList<int>(new[] { 8, 9 }).Save(stream);
             stream.SetLength(stream.Length - 1);
             stream.Position = 0;
             using var partial = new NonSeekableStream(stream);
             var original = new[] { 2, 4, 6 };
-            var target = new HyperList<int>(original);
+            var target = new BindableList<int>(original);
 
             if (seekable)
                 Assert.Throws<InvalidDataException>(() => target.Load(stream));
             else
                 Assert.Throws<EndOfStreamException>(() => target.Load(partial));
 
-            Assert.That(target.Buffer, Is.SameAs(original));
             Assert.That(target.GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 2, 4, 6 }));
         }
 
@@ -308,9 +447,9 @@ namespace Kekchpek.DragonData.Tests
         public void StandaloneLoadRejectsAMismatchedElementType()
         {
             using var stream = new MemoryStream();
-            new HyperList<float>(new[] { 1f }).Save(stream);
+            new BindableList<float>(new[] { 1f }).Save(stream);
             stream.Position = 0;
-            var target = new HyperList<int>(new[] { 9 });
+            var target = new BindableList<int>(new[] { 9 });
 
             Assert.Throws<InvalidDataException>(() => target.Load(stream));
             Assert.That(target[0], Is.EqualTo(9));
@@ -325,7 +464,7 @@ namespace Kekchpek.DragonData.Tests
             list.Add(1);
             list.PopBack();
             environment.GetList<int>("Player", "items");
-            var buffer = list.Buffer;
+            var initial = list.GetReadOnlySpan();
             var timer = Stopwatch.StartNew();
             var reusesList = true;
             var total = 0L;
@@ -341,7 +480,7 @@ namespace Kekchpek.DragonData.Tests
             Assert.That(total, Is.EqualTo((long)operations * (operations - 1) / 2));
             Assert.That(list.Count, Is.EqualTo(1));
             Assert.That(reusesList, Is.True);
-            Assert.That(list.Buffer, Is.SameAs(buffer));
+            Assert.That(initial.Overlaps(list.GetReadOnlySpan()), Is.True);
             TestContext.WriteLine($"{operations} list lookups and add/pop pairs took {timer.Elapsed.TotalMilliseconds:F3} ms.");
         }
 
@@ -349,12 +488,12 @@ namespace Kekchpek.DragonData.Tests
         [TestCase(100_000)]
         public void StandaloneStreamRoundTripScalesWithTheNumberOfItems(int itemCount)
         {
-            var source = new HyperList<int>(itemCount);
+            var source = new BindableList<int>(itemCount);
             for (var index = 0; index < itemCount; index++)
                 source.Add(index);
-            var restored = new HyperList<int>();
+            var restored = new BindableList<int>();
             using var stream = new MemoryStream(itemCount * sizeof(int) + 256);
-            var warmup = new HyperList<int>(new[] { -1 });
+            var warmup = new BindableList<int>(new[] { -1 });
             warmup.Save(stream);
             stream.Position = 0;
             restored.Load(stream);
@@ -371,8 +510,17 @@ namespace Kekchpek.DragonData.Tests
             timer.Stop();
 
             Assert.That(restored.ContentEquals(source.GetReadOnlySpan()), Is.True);
-            Assert.That(restored.Buffer.Length, Is.EqualTo(itemCount));
+            Assert.That(restored.Count, Is.EqualTo(itemCount));
             TestContext.WriteLine($"Saved {itemCount} integers ({stream.Length} bytes) in {saveTime:F3} ms and loaded them in {timer.Elapsed.TotalMilliseconds:F3} ms.");
+        }
+
+        private static void AssertChange(BindableListChange<int> change, BindableListChangeKind kind,
+            int index, int[] oldItems, int[] newItems)
+        {
+            Assert.That(change.Kind, Is.EqualTo(kind));
+            Assert.That(change.Index, Is.EqualTo(index));
+            Assert.That(change.OldItems.ToArray(), Is.EqualTo(oldItems));
+            Assert.That(change.NewItems.ToArray(), Is.EqualTo(newItems));
         }
 
         private static void WriteListHeader(BinaryWriter writer, string name, int count)

@@ -1,7 +1,7 @@
 {
   "name": "DragonData.Tests",
   "rootNamespace": "Kekchpek.DragonData.Tests",
-  "references": ["DragonData", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
+  "references": ["DragonData", "DragonData.Editor", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
   "includePlatforms": ["Editor"],
   "allowUnsafeCode": true,
   "overrideReferences": true,

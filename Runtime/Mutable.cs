@@ -17,8 +17,10 @@ namespace Kekchpek.DragonData
             _defaultValue = defaultValue;
         }
 
-        private Subcontainer<T> Subcontainer => _subcontainer ?? throw new InvalidOperationException(
+        internal Subcontainer<T> Subcontainer => _subcontainer ?? throw new InvalidOperationException(
             "Get a DragonData handle through GetValue or GetReferenceValue before using it.");
+
+        internal string Name => _dataName;
 
         /// <summary>Runs after a change handler is bound to this entry.</summary>
         public event Action OnAnySubscription
@@ -53,7 +55,12 @@ namespace Kekchpek.DragonData
         public void Proxy(Bindable<T> source) => Subcontainer.Proxy(_dataName, source);
 
         /// <summary>Stops following a proxied source and keeps the most recent value.</summary>
-        public void StopProxying() => Subcontainer.StopProxying(_dataName);
+        public void StopProxying()
+        {
+            var subcontainer = Subcontainer;
+            if (subcontainer.Environment?.RejectDirectWrite() != true)
+                subcontainer.StopProxying(_dataName);
+        }
 
         public void Bind(Action handler, bool callImmediately = true)
             => Subcontainer.Bind(_dataName, in _defaultValue, handler, callImmediately);

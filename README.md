@@ -1,6 +1,6 @@
 # DragonData
 
-DragonData stores application data in named Unity containers and provides typed handles for reading, writing, and observing values. Each entry is identified by its container name, value type, and data name. Containers also hold named `HyperList<T>` collections.
+DragonData stores application data in named Unity containers and provides typed handles for reading, writing, and observing values. Each entry is identified by its container name, value type, and data name. Containers also hold named `BindableList<T>` collections.
 
 ## Install
 
@@ -10,7 +10,26 @@ DragonData requires Unity 6.2 or later. Run this command from your Unity project
 openupm add com.kekchpek.dragon-data
 ```
 
-You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.4.1`.
+You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.5.0`.
+
+For container synchronization over TCP, install the optional [DragonData Networking package](Networking~/README.md) from the same Git tag.
+
+### Install the DragonData skill
+
+The editor installer in the current package source checks for `.agents/skills/dragondata/SKILL.md` in the project root when Unity opens and when DragonData is installed or updated. It prompts when the file is missing or the package version changes. A skill already present on the first check is treated as current.
+
+- **Install** copies the packaged skill into the project. When the prompt offers an update, choosing **Install** replaces the existing `SKILL.md`.
+- **Close** dismisses the prompt for the current editor session.
+- **Don't Ask Again** suppresses the prompt for this project until the DragonData package version changes.
+
+To install manually, copy the package's `SKILL_TEMPLATE.md` to `.agents/skills/dragondata/SKILL.md` in the project root.
+
+## Changes in 0.5.0
+
+- Commit scalar updates and list edits together with `BeginBatch()`.
+- Use `BindableList<T>` for list subscriptions and range updates. See [migration from HyperList](#migrating-from-hyperlistt) for replacements for writable buffer access. Existing save files use the same format.
+- Capture and apply named-container snapshots in memory. The optional networking package connects shared DragonData environments over TCP using container names.
+- The Unity editor can install or update the bundled DragonData skill.
 
 ## Changes in 0.4.0
 
@@ -54,6 +73,36 @@ display.Unbind(render);
 Use `Bind` and `Unbind` with an `Action`, a `ChangeHandler<T>` or `Action<T>`, an `Action<T, T>` receiving the previous and current values, or a `RefChangeHandler<T>` receiving the current value as `in T`. The previous/current overload starts with the next change. The other overloads call immediately by default and accept `callImmediately: false`. Keep the handler so you can remove it during teardown. `OnAnySubscription` and `OnSubscriptionsCleared` on a mutable handle observe subscription changes.
 
 `Value` and `Set` notify when the value compares unequal. Use `ForceSet` to publish even when the value compares equal. `Proxy(source)` copies and follows a source until an explicit assignment or `StopProxying()`.
+
+## Write batches
+
+Use `BeginBatch()` on `DragonData` or a `DragonDataEnvironment` to update several existing values together. The same `Mutable<T>` handles work for immediate writes and batch writes.
+
+```csharp
+var x = DragonData.GetValue<int>("X");
+var y = DragonData.GetValue<int>("Y");
+
+x.Value = 10;
+
+using var batch = DragonData.BeginBatch();
+batch.Set(x, 20);
+batch.Set(y, batch.Get(x) + 10);
+batch.Commit();
+```
+
+`batch.Set` stages a replacement. `batch.Get` reads the staged value when present. Ordinary reads see committed values. `Commit` validates the targets, applies all writes, and closes the batch before notifying subscribers. Repeated writes to a key produce at most one notification from its previous value to its final value. A validation failure or disposal before commit discards the batch. Exceptions from subscribers occur after the writes are committed.
+
+Use `Commit(onApplied)` when an integration must update its bookkeeping after the batch closes and before `Bind` callbacks run. The callback runs for a successful empty batch as well. If it throws, the data has already been committed and the notification sequence stops. Use a short callback that can complete without throwing.
+
+Each environment can have one active batch. Another `BeginBatch()` on that environment logs an error and throws `InvalidOperationException`. While the batch is open, direct writes, proxy changes, removals, loads and named-list mutations in that environment log an error and are skipped. A rejected operation throws `InvalidOperationException` if it must return a newly created handle or a popped list element. Existing handles and read-only list access remain available. Other environments and standalone lists can still be written.
+
+Stage replacements for existing values from the same environment. Stop an active proxy before batching a write to its target. For references, stage a replacement object with `batch.Set`. Writes to an object's fields bypass DragonData. Use the batch on the environment's owning thread.
+
+## In-memory container snapshots
+
+Use `DragonData.SharedEnvironment` to access the environment used by the static facade. `GetContainerRevision(name)` detects changes to a named container without enumerating its contents. `CaptureContainer(name)` creates an in-memory snapshot of its unmanaged values and lists. An absent container produces an empty snapshot. The default limit is 4 MiB. Keep snapshot producers and consumers on compatible type layouts.
+
+`ApplyContainerSnapshots(snapshots)` validates all snapshots before replacing any entries. Existing handles and list instances keep their identity. Subscribers run after all replacements, and changed lists publish `Reset`. Use the `onApplied` overload to update integration state before notifications. These methods use the environment thread and preserve active save slots. Use the persistence API for `ISaveableObject` values.
 
 ## Runtime-only values
 
@@ -109,7 +158,7 @@ Removal detaches the proxy targeting the removed key, if present. For change han
 
 ## Lists
 
-`DragonData.GetList<T>(containerName, listName)` and the matching `DragonDataEnvironment` method return a shared `HyperList<T>` with `unmanaged` elements. The container, element type and list name identify the list. Lists and scalar values have independent keys. A new list is empty. Saving a persistent container includes each list's elements in order.
+`DragonData.GetList<T>(containerName, listName)` and the matching `DragonDataEnvironment` method return a shared `BindableList<T>` with `unmanaged` elements. The container, element type and list name identify the list. Lists and scalar values have independent keys. A new list is empty. Saving a persistent container includes each list's elements in order. Use `new BindableList<T>()` for a standalone observable list.
 
 ```csharp
 DragonData.Load("Player", "default");
@@ -118,11 +167,33 @@ inventory.Add(42);
 DragonData.Save("Player");
 ```
 
-`Load` creates any saved lists that are missing from the container, including lists with new names or element types. Call `GetList<T>` afterward to retrieve the loaded contents. Existing list instances receive the loaded contents in place, and a list absent from the slot is emptied. Obtain fresh spans or element references after loading or after operations that move elements or replace the backing array.
+`Bind` receives an ordered span of `BindableListChange<T>` records. `BindAdded`, `BindRemoved`, and `BindReplaced` receive individual matching records. Unsubscribe with the corresponding `Unbind` method and the same handler. Subscriptions start with the next change. Read the current list for initial contents.
+
+A record carries its operation kind, index, and affected old or new values. The `OldItems` and `NewItems` spans describe that operation. `Clear` reports a single range removal. `SwapAndRemoveAt` reports a removal with `MovedFrom` and `MovedItem` when it fills the gap from the tail. Each assignment through the indexer reports a replacement. A full replacement via `TakeCopyFrom` or `Load` reports `Reset`. If a group contains `Reset`, rebuild your view from the committed list. That state includes the whole group.
+
+Use `batch.Edit(list)` to stage list operations in the list's environment. The editor's indices and count include earlier staged operations. An indexed read can scan earlier operations to resolve the element. The original list shows committed values. `Commit()` applies every list and scalar write before publishing one group of changes per edited list. The indices in this group are interpreted in operation order. A handler that reads the list sees the committed state. An editor remains valid until its batch closes.
+
+```csharp
+var values = DragonData.GetList<int>("World", "Values");
+var revision = DragonData.GetValue<int>("World", "Revision");
+
+using var batch = DragonData.BeginBatch();
+var edit = batch.Edit(values);
+edit.Add(20);
+edit[edit.Count - 1] = 30;
+batch.Set(revision, batch.Get(revision) + 1);
+batch.Commit();
+```
+
+### Migrating from `HyperList<T>`
+
+Replace the type name with `BindableList<T>`. `GetList<T>` keeps the same name and arguments. Read through the indexer, `GetReadOnlySpan()`, or `CopyTo()`. Use the indexer or `SetRange()` for writes that previously used `GetRef()`, `GetSpan()`, or `Buffer`. The array constructor copies its input. Obtain a fresh read-only span after changing or loading the list. Existing saves and individual list streams use the same binary format.
+
+`Load` creates any saved lists that are missing from the container, including lists with new names or element types. Call `GetList<T>` afterward to retrieve the loaded contents. Existing list instances keep their subscriptions and receive a reset after the container is fully loaded. A list absent from the slot is emptied.
 
 Mono can resolve saved element types dynamically. On AOT builds, call `GetList<T>` once for each persisted element type in the same environment before loading. That registration covers every list name and container for that type in the environment.
 
-Call `list.Save(stream)` and `list.Load(stream)` to write and read an individual list from the stream's current position. Both methods leave the stream open. `Load` validates the element type, layout and byte order before replacing the contents. Container saves with lists require a DragonData version that supports lists, and current DragonData can read earlier container saves.
+Call `list.Save(stream)` and `list.Load(stream)` to write and read an individual list from the stream's current position. Both methods leave the stream open. `Load` validates the element type, layout and byte order before replacing the contents and publishing a reset. Container saves with lists require a DragonData version that supports lists, and current DragonData can read earlier container saves.
 
 ## Computed values
 
@@ -142,7 +213,7 @@ When mixing mutable and read-only inputs in a three- or four-source call, pass t
 
 A new persistent container uses the `default` slot. `Save(containerName)` writes that container to its active slot, `Save(containerName, overrideSaveName)` exports a copy under another name, and `SaveAll()` writes each persistent container to its active slot. The default directory is `Application.persistentDataPath/GameSaves`, with files named `ContainerName_SaveName.ddsave`. Use `new DragonDataEnvironment(saveDirectory)` for an isolated set of containers and a custom save directory.
 
-`Load(containerName, saveName)` replaces the container contents and selects the slot after a successful read. Acquire any missing entries you need to write with `GetValue<T>` or `GetReferenceValue<T>` after loading. Refresh any views after loading, since change handlers run on writes and proxy updates. Proxies apply source updates while their targets exist. Missing files are treated as a no-op. Checksum, layout, or migration failures log an error and restore the previous data and active slot. Save errors propagate to the caller.
+`Load(containerName, saveName)` replaces the container contents and selects the slot after a successful read. Acquire any missing entries you need to write with `GetValue<T>` or `GetReferenceValue<T>` after loading. Refresh views based on scalar values after loading. List subscribers receive a reset after the container has been installed. Proxies apply source updates while their targets exist. Missing files are treated as a no-op. Checksum, layout, or migration failures log an error and restore the previous data and active slot. Save errors propagate to the caller.
 
 Each file ends with a SHA-256 checksum. DragonData writes and verifies a temporary file in the same directory before replacing the destination.
 
@@ -167,4 +238,4 @@ DragonData.Load("Player", "default");
 
 ## Run tests
 
-Open the development project and run **EditMode** tests in Unity Test Runner. To run tests from a package installed through OpenUPM or Git, add Unity Test Framework and include `com.kekchpek.dragon-data` in the `testables` array of the project's `Packages/manifest.json`.
+Open the development project and run **EditMode** tests in Unity Test Runner. To run tests from a package installed through OpenUPM or Git, add Unity Test Framework and include `com.kekchpek.dragon-data` in the `testables` array of the project's `Packages/manifest.json`. If the optional networking package is installed, add `com.kekchpek.dragon-data.networking` to run its tests as well.

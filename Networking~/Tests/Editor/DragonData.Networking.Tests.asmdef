@@ -1,0 +1,17 @@
+{
+  "name": "DragonData.Networking.Tests",
+  "rootNamespace": "Kekchpek.DragonData.Networking.Tests",
+  "references": ["DragonData", "DragonData.Networking", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
+  "includePlatforms": ["Editor"],
+  "overrideReferences": true,
+  "precompiledReferences": ["nunit.framework.dll"],
+  "autoReferenced": false,
+  "defineConstraints": ["UNITY_INCLUDE_TESTS", "DRAGONDATA_TEST_FRAMEWORK"],
+  "versionDefines": [
+    {
+      "name": "com.unity.test-framework",
+      "expression": "1.0.0",
+      "define": "DRAGONDATA_TEST_FRAMEWORK"
+    }
+  ]
+}
