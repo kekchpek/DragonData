@@ -1,0 +1,16 @@
+{
+  "name": "DragonData.PlayModeTests",
+  "rootNamespace": "Kekchpek.DragonData.Tests",
+  "references": ["DragonData", "UnityEngine.TestRunner"],
+  "overrideReferences": true,
+  "precompiledReferences": ["nunit.framework.dll"],
+  "autoReferenced": false,
+  "defineConstraints": ["UNITY_INCLUDE_TESTS", "DRAGONDATA_TEST_FRAMEWORK"],
+  "versionDefines": [
+    {
+      "name": "com.unity.test-framework",
+      "expression": "1.0.0",
+      "define": "DRAGONDATA_TEST_FRAMEWORK"
+    }
+  ]
+}

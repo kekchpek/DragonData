@@ -36,6 +36,38 @@ namespace Kekchpek.DragonData
         public static Mutable<T> GetValue<T>(string containerName, string dataName, T defaultValue) where T : unmanaged
             => Environment.GetValue(containerName, dataName, defaultValue);
 
+        /// <inheritdoc cref="DragonDataEnvironment.GetTransformBinding(string)"/>
+        public static TransformBinding GetTransformBinding(string dataName)
+            => Environment.GetTransformBinding(dataName);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetTransformBinding(string, TransformData)"/>
+        public static TransformBinding GetTransformBinding(string dataName, TransformData defaultValue)
+            => Environment.GetTransformBinding(dataName, defaultValue);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetTransformBinding(string, string)"/>
+        public static TransformBinding GetTransformBinding(string containerName, string dataName)
+            => Environment.GetTransformBinding(containerName, dataName);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetTransformBinding(string, string, TransformData)"/>
+        public static TransformBinding GetTransformBinding(string containerName, string dataName, TransformData defaultValue)
+            => Environment.GetTransformBinding(containerName, dataName, defaultValue);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetRigidbodyBinding(string)"/>
+        public static RigidbodyBinding GetRigidbodyBinding(string dataName)
+            => Environment.GetRigidbodyBinding(dataName);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetRigidbodyBinding(string, RigidbodyData)"/>
+        public static RigidbodyBinding GetRigidbodyBinding(string dataName, RigidbodyData defaultValue)
+            => Environment.GetRigidbodyBinding(dataName, defaultValue);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetRigidbodyBinding(string, string)"/>
+        public static RigidbodyBinding GetRigidbodyBinding(string containerName, string dataName)
+            => Environment.GetRigidbodyBinding(containerName, dataName);
+
+        /// <inheritdoc cref="DragonDataEnvironment.GetRigidbodyBinding(string, string, RigidbodyData)"/>
+        public static RigidbodyBinding GetRigidbodyBinding(string containerName, string dataName, RigidbodyData defaultValue)
+            => Environment.GetRigidbodyBinding(containerName, dataName, defaultValue);
+
         /// <inheritdoc cref="DragonDataEnvironment.GetReferenceValue{T}(string, T)"/>
         public static Mutable<T> GetReferenceValue<T>(string dataName, T defaultValue = null) where T : class
             => Environment.GetReferenceValue(dataName, defaultValue);

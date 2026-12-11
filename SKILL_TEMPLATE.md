@@ -1,6 +1,6 @@
 ---
 name: dragondata
-description: Подключение и использование DragonData в Unity-проектах. Работа с Bindable и Mutable, временными и вычисляемыми значениями, списками BindableList, пакетной записью, сохранениями и миграциями.
+description: Подключение и использование DragonData в Unity-проектах. Работа с Bindable и Mutable, синхронизацией Transform и Rigidbody, временными и вычисляемыми значениями, списками BindableList, пакетной записью, сохранениями и миграциями.
 ---
 
 # DragonData
@@ -9,10 +9,10 @@ description: Подключение и использование DragonData в 
 
 Найдите пакет `com.kekchpek.dragon-data` в `Packages/manifest.json` или `Packages/com.kekchpek.dragon-data`. Для Git-зависимости точный коммит указан в `Packages/packages-lock.json`. Сверяйте примеры с README и публичным API установленного пакета. Для встроенного пакета его файлы лежат в `Packages/com.kekchpek.dragon-data`, для Git-зависимости — в каталоге пакета в `Library/PackageCache`.
 
-DragonData 0.5.0 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.5.0`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
+DragonData 0.6.0 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.6.0`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
 
 ```text
-"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.5.0"
+"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.0"
 ```
 
 При открытии Unity и при установке или обновлении DragonData редактор проверяет `.agents/skills/dragondata/SKILL.md` в корне проекта. Окно появляется, если файла нет или версия пакета изменилась. Если при первой проверке файл уже есть, он считается актуальным.
@@ -36,6 +36,26 @@ var coins = DragonData.GetValue<int>("Player", "Coins", 10);
 Bindable<bool> canBuy = coins.ConvertTo(count => count >= 25);
 coins.Set(coins.Value + 5);
 DragonData.Save("Player");
+```
+
+## Синхронизация Transform и Rigidbody
+
+- Получайте `TransformBinding` через `GetTransformBinding(containerName, dataName)` и `RigidbodyBinding` через `GetRigidbodyBinding(containerName, dataName)`. Методы доступны на `DragonData` и `DragonDataEnvironment`. Опустите `containerName` для записи в памяти. Ключи совпадают с ключами `GetValue<TransformData>` и `GetValue<RigidbodyData>`. Перегрузка с начальным значением сразу создаёт отсутствующую запись. Вызов без начального значения регистрирует тип и откладывает создание записи. Для восстановления сохранения получите дескриптор, вызовите `Load`, затем привяжите объект.
+- В главном потоке Unity вызовите `binding.Bind(transform)` или `binding.Bind(rigidbody)`. Биндинги Transform и Rigidbody на одном `GameObject` используют общий компонент `DragonDataSynchronizer`. Повторные вызовы `Bind` для одной записи и объекта сохраняют один биндинг. Для остановки отдельного биндинга вызовите `binding.Unbind(target)` у той же записи. Уничтожение компонента или `GameObject` останавливает все биндинги этого компонента.
+- После снятия последнего биндинга синхронизатор удаляет себя сразу в Edit Mode. В Play Mode синхронизатор планирует удаление в `LateUpdate`, когда компонент и `GameObject` активны.
+- При отсутствии записи `Bind` создаёт её из состояния объекта. В `LateUpdate` синхронизатор сначала проверяет изменения в DragonData, включая загруженное состояние. Если есть изменения, применяет их к объекту. Иначе публикует изменения объекта. Читайте и заменяйте состояние через `binding.Value`.
+- Синхронизация записей окружения приостанавливается на время открытого в нём пакета. Синхронизация отдельной записи также приостанавливается после её удаления или при выключении синхронизатора или `GameObject`. После восстановления записи или включения первым применяется состояние DragonData.
+- `TransformData.Capture(transform)` считывает `LocalPosition`, `LocalRotation` и `LocalScale`. При восстановлении локальных координат сначала настройте нужную иерархию объекта. `RigidbodyData.Capture(rigidbody)` считывает мировую позицию и поворот, линейную и угловую скорости, массу, демпфирование и настройки тела. Запись скоростей применяется к динамическим телам. Один снимок тела содержит нулевое ускорение. Во время синхронизации `Acceleration` и `AngularAcceleration` доступны для чтения и вычисляются по изменению скорости. В `SimulationMode.FixedUpdate` компонент использует время фиксированных шагов, в остальных режимах — игровое время. При привязке обоих компонентов одного `GameObject` согласуйте позицию и поворот между записями.
+
+```csharp
+var pose = DragonData.GetTransformBinding("World", "DoorPose");
+DragonData.Load("World", "default");
+pose.Bind(doorTransform);
+var body = DragonData.GetRigidbodyBinding("BallPhysics");
+body.Bind(ballRigidbody);
+
+pose.Unbind(doorTransform);
+body.Unbind(ballRigidbody);
 ```
 
 ## Пакетная запись

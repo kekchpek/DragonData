@@ -130,7 +130,7 @@ namespace Kekchpek.DragonData
             Container?.MarkChanged();
         }
 
-        internal void Bind(string name, in T defaultValue, Action handler, bool callImmediately)
+        internal void Bind(string name, Action handler, bool callImmediately)
         {
             AddHandler(ref blindHandlers, name, handler);
             if (callImmediately)
@@ -185,7 +185,7 @@ namespace Kekchpek.DragonData
         internal void UnbindAction(string name, Action<T> handler) => RemoveHandler(changeHandlers, name, handler);
 
         internal sealed override void ConnectComputed(string name, Action handler)
-            => Bind(name, default, handler, callImmediately: false);
+            => Bind(name, handler, callImmediately: false);
 
         internal sealed override void DisconnectComputed(string name, Action handler) => Unbind(name, handler);
 

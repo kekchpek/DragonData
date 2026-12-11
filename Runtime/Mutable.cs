@@ -63,7 +63,7 @@ namespace Kekchpek.DragonData
         }
 
         public void Bind(Action handler, bool callImmediately = true)
-            => Subcontainer.Bind(_dataName, in _defaultValue, handler, callImmediately);
+            => Subcontainer.Bind(_dataName, handler, callImmediately);
 
         public void Bind(ChangeHandler<T> handler, bool callImmediately = true)
             => Subcontainer.Bind(_dataName, in _defaultValue, handler, callImmediately);

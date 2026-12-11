@@ -10,9 +10,9 @@ DragonData requires Unity 6.2 or later. Run this command from your Unity project
 openupm add com.kekchpek.dragon-data
 ```
 
-You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.5.0`.
+You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.6.0`.
 
-For container synchronization over TCP, install the optional [DragonData Networking package](Networking~/README.md) from the same Git tag.
+For container synchronization over TCP, see the [DragonData Networking installation instructions](Networking~/README.md#install).
 
 ### Install the DragonData skill
 
@@ -23,6 +23,10 @@ The editor installer in the current package source checks for `.agents/skills/dr
 - **Don't Ask Again** suppresses the prompt for this project until the DragonData package version changes.
 
 To install manually, copy the package's `SKILL_TEMPLATE.md` to `.agents/skills/dragondata/SKILL.md` in the project root.
+
+## Changes in 0.6.0
+
+- Synchronize Unity `Transform` and `Rigidbody` values in both directions. Each GameObject shares one synchronizer, and pending DragonData changes take priority over scene changes. [Bind Unity transforms and rigidbodies](#bind-unity-transforms-and-rigidbodies)
 
 ## Changes in 0.5.0
 
@@ -73,6 +77,39 @@ display.Unbind(render);
 Use `Bind` and `Unbind` with an `Action`, a `ChangeHandler<T>` or `Action<T>`, an `Action<T, T>` receiving the previous and current values, or a `RefChangeHandler<T>` receiving the current value as `in T`. The previous/current overload starts with the next change. The other overloads call immediately by default and accept `callImmediately: false`. Keep the handler so you can remove it during teardown. `OnAnySubscription` and `OnSubscriptionsCleared` on a mutable handle observe subscription changes.
 
 `Value` and `Set` notify when the value compares unequal. Use `ForceSet` to publish even when the value compares equal. `Proxy(source)` copies and follows a source until an explicit assignment or `StopProxying()`.
+
+## Bind Unity transforms and rigidbodies
+
+Use `GetTransformBinding(containerName, dataName)` or `GetRigidbodyBinding(containerName, dataName)` to synchronize a scene object with a named DragonData entry. Omit `containerName` for a runtime-only entry. Both methods are available on `DragonData` and `DragonDataEnvironment` and use the same keys as `GetValue<TransformData>` and `GetValue<RigidbodyData>`. Supply a `TransformData` or `RigidbodyData` initial value to create a missing entry immediately. Without an initial value the getter registers the type and leaves a missing entry absent, so you can get the binding before `Load` and bind the scene object afterwards.
+
+```csharp
+using Kekchpek.DragonData;
+
+var pose = DragonData.GetTransformBinding("World", "DoorPose");
+DragonData.Load("World", "default");
+pose.Bind(doorTransform);
+
+var body = DragonData.GetRigidbodyBinding("BallPhysics");
+body.Bind(ballRigidbody);
+
+// Later, disconnect each binding by its entry and target.
+pose.Unbind(doorTransform);
+body.Unbind(ballRigidbody);
+```
+
+Call `Bind` and `Unbind` on Unity's main thread. `Bind` adds or reuses the GameObject's `DragonDataSynchronizer` component. A GameObject shares one synchronizer across its Transform and Rigidbody bindings. Repeated `Bind` calls for the same entry and target keep a single binding. Call `Unbind(target)` on that entry to disconnect it. Destroying the synchronizer or GameObject releases all of its bindings.
+
+When migrating code that kept a `Bind` result, keep the binding and target for the later `binding.Unbind(target)` call.
+
+After its last binding ends, the synchronizer removes itself immediately in Edit Mode. In Play Mode it schedules removal in its next active `LateUpdate`.
+
+If the entry is missing, `Bind` initializes it from the target. An open write batch defers initialization and synchronization in its environment until the batch closes. In `LateUpdate`, an existing or newly loaded value takes priority over changes to the target. When there is no pending DragonData change, the synchronizer publishes any changes from the target. Removing a bound entry suspends its synchronization until the entry is restored. Disabling the synchronizer or GameObject also pauses synchronization. The stored value takes priority after either restoration or reactivation.
+
+Use `binding.Value` to read or replace stored state. A missing entry reads as `TransformData.Identity` or `RigidbodyData.Default`.
+
+`TransformData.Capture(transform)` reads `LocalPosition`, `LocalRotation`, and `LocalScale`. Restore the intended hierarchy before applying saved local coordinates.
+
+`RigidbodyData.Capture(rigidbody)` reads world position and rotation, linear and angular velocity, mass, damping, velocity limits, sleep threshold, solver iterations, gravity, and kinematic mode. Velocity writes apply to dynamic bodies. A single capture has zero acceleration. During synchronization, the read-only `Acceleration` and `AngularAcceleration` estimate changes in velocity per second. The component uses elapsed fixed time in `SimulationMode.FixedUpdate` and elapsed game time in the other simulation modes. If you bind both components on the same GameObject, their entries both control position and rotation and should agree on the pose.
 
 ## Write batches
 
@@ -238,4 +275,4 @@ DragonData.Load("Player", "default");
 
 ## Run tests
 
-Open the development project and run **EditMode** tests in Unity Test Runner. To run tests from a package installed through OpenUPM or Git, add Unity Test Framework and include `com.kekchpek.dragon-data` in the `testables` array of the project's `Packages/manifest.json`. If the optional networking package is installed, add `com.kekchpek.dragon-data.networking` to run its tests as well.
+Open the development project and run **Edit Mode** and **Play Mode** tests in Unity Test Runner. To run tests from a package installed through OpenUPM or Git, add Unity Test Framework and include `com.kekchpek.dragon-data` in the `testables` array of the project's `Packages/manifest.json`. If the optional networking package is installed, add `com.kekchpek.dragon-data.networking` to run its tests as well.

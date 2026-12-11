@@ -248,12 +248,12 @@ namespace Kekchpek.DragonData
         }
 
         private Mutable<T> GetOrCreateValue<T>(string containerName, string dataName, in T defaultValue,
-            Func<Subcontainer<T>> create, bool registerFactory)
+            Func<Subcontainer<T>> create, bool registerFactory, bool initialize = true)
         {
             ValidateEntryNames(containerName, dataName, nameof(dataName));
             containers.TryGetValue(containerName, out var container);
             var subcontainer = container?.FindSubcontainer<T>();
-            if (activeBatch != null && (subcontainer == null || !subcontainer.TryGetValue(dataName, out _)))
+            if (initialize && activeBatch != null && (subcontainer == null || !subcontainer.TryGetValue(dataName, out _)))
                 RequireDirectWrite();
             if (subcontainer == null)
             {
@@ -263,7 +263,8 @@ namespace Kekchpek.DragonData
                 subcontainer = container.GetSubcontainer(create);
                 subcontainer.Environment = this;
             }
-            subcontainer.EnsureValue(dataName, in defaultValue);
+            if (initialize)
+                subcontainer.EnsureValue(dataName, in defaultValue);
             return new Mutable<T>(subcontainer, dataName, in defaultValue);
         }
 
