@@ -13,46 +13,46 @@ namespace Kekchpek.DragonData
     public readonly struct Bindable<T>
     {
         private readonly Subcontainer<T> _subcontainer;
-        private readonly string _dataName;
+        private readonly Subcontainer.ReadIndexCache _readIndex;
         private readonly T _defaultValue;
 
-        internal Bindable(Subcontainer<T> subcontainer, string dataName, in T defaultValue)
+        internal Bindable(Subcontainer<T> subcontainer, Subcontainer.ReadIndexCache readIndex, in T defaultValue)
         {
             _subcontainer = subcontainer;
-            _dataName = dataName;
+            _readIndex = readIndex;
             _defaultValue = defaultValue;
         }
 
         internal Subcontainer<T> Subcontainer => _subcontainer ?? throw new InvalidOperationException(
             "Get a DragonData handle through GetValue before using it.");
 
-        internal string Name => _dataName;
+        internal string Name => _readIndex.Name;
 
-        public T Value => Subcontainer.Get(_dataName, in _defaultValue);
+        public T Value => Subcontainer.Get(_readIndex, in _defaultValue);
 
         public void Bind(Action handler, bool callImmediately = true)
-            => Subcontainer.Bind(_dataName, handler, callImmediately);
+            => Subcontainer.Bind(Name, handler, callImmediately);
 
         public void Bind(ChangeHandler<T> handler, bool callImmediately = true)
-            => Subcontainer.Bind(_dataName, in _defaultValue, handler, callImmediately);
+            => Subcontainer.Bind(Name, in _defaultValue, handler, callImmediately);
 
         public void Bind(Action<T, T> handler)
-            => Subcontainer.Bind(_dataName, in _defaultValue, handler);
+            => Subcontainer.Bind(Name, in _defaultValue, handler);
 
         public void Bind(RefChangeHandler<T> handler, bool callImmediately = true)
-            => Subcontainer.Bind(_dataName, in _defaultValue, handler, callImmediately);
+            => Subcontainer.Bind(Name, in _defaultValue, handler, callImmediately);
 
-        public void Unbind(Action handler) => Subcontainer.Unbind(_dataName, handler);
+        public void Unbind(Action handler) => Subcontainer.Unbind(Name, handler);
 
-        public void Unbind(ChangeHandler<T> handler) => Subcontainer.Unbind(_dataName, handler);
+        public void Unbind(ChangeHandler<T> handler) => Subcontainer.Unbind(Name, handler);
 
-        public void Unbind(Action<T, T> handler) => Subcontainer.Unbind(_dataName, handler);
+        public void Unbind(Action<T, T> handler) => Subcontainer.Unbind(Name, handler);
 
-        public void Unbind(RefChangeHandler<T> handler) => Subcontainer.Unbind(_dataName, handler);
+        public void Unbind(RefChangeHandler<T> handler) => Subcontainer.Unbind(Name, handler);
 
         internal void BindAction(Action<T> handler, bool callImmediately)
-            => Subcontainer.BindAction(_dataName, in _defaultValue, handler, callImmediately);
+            => Subcontainer.BindAction(Name, in _defaultValue, handler, callImmediately);
 
-        internal void UnbindAction(Action<T> handler) => Subcontainer.UnbindAction(_dataName, handler);
+        internal void UnbindAction(Action<T> handler) => Subcontainer.UnbindAction(Name, handler);
     }
 }

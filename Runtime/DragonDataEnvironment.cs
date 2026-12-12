@@ -263,9 +263,8 @@ namespace Kekchpek.DragonData
                 subcontainer = container.GetSubcontainer(create);
                 subcontainer.Environment = this;
             }
-            if (initialize)
-                subcontainer.EnsureValue(dataName, in defaultValue);
-            return new Mutable<T>(subcontainer, dataName, in defaultValue);
+            var cache = subcontainer.CreateReadIndexCache(dataName, in defaultValue, initialize);
+            return new Mutable<T>(subcontainer, cache, in defaultValue);
         }
 
         private static void ValidateLookupType<T>(string containerName)

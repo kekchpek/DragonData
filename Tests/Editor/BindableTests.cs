@@ -75,6 +75,65 @@ namespace Kekchpek.DragonData.Tests
         }
 
         [Test]
+        public void ExistingHandlesFollowTheirKeysWhenRemovalMovesAnEntryAndItsOldIndexIsReused()
+        {
+            var data = new DragonDataEnvironment(Path.GetTempPath());
+            var removed = data.GetValue("game", "first", -1);
+            removed.Set(10);
+            Bindable<int> removedReader = data.GetValue("game", "first", -2);
+            var moved = data.GetValue("game", "last", 20);
+            Bindable<int> movedReader = moved;
+            var movedReaderCopy = movedReader;
+
+            Assert.That(removed.Value, Is.EqualTo(10));
+            Assert.That(removedReader.Value, Is.EqualTo(10));
+            Assert.That(moved.Value, Is.EqualTo(20));
+            Assert.That(movedReader.Value, Is.EqualTo(20));
+
+            Assert.That(data.RemoveValue<int>("game", "first"), Is.True);
+            data.GetValue("game", "replacement", 30);
+
+            Assert.That(removed.Value, Is.EqualTo(-1));
+            Assert.That(removedReader.Value, Is.EqualTo(-2));
+            Assert.That(movedReader.Value, Is.EqualTo(20));
+            Assert.That(movedReaderCopy.Value, Is.EqualTo(20));
+            Assert.That(moved.Value, Is.EqualTo(20));
+
+            data.GetValue("game", "first", 40);
+            for (var index = 0; index < 8; index++)
+                data.GetValue("game", $"extra-{index}", index);
+
+            Assert.That(removed.Value, Is.EqualTo(40));
+            Assert.That(removedReader.Value, Is.EqualTo(40));
+            Assert.That(movedReaderCopy.Value, Is.EqualTo(20));
+            Assert.That(moved.Value, Is.EqualTo(20));
+        }
+
+        [Test]
+        public void HandlesWithTheSameKeyAndDefaultRemainEqualAfterRefreshingTheirIndex()
+        {
+            var data = new DragonDataEnvironment(Path.GetTempPath());
+            data.GetValue("game", "first", 10);
+            var first = data.GetValue("game", "last", 20);
+            var second = data.GetValue("game", new string("last".ToCharArray()), 20);
+            Bindable<int> firstReader = first;
+            Bindable<int> secondReader = second;
+            var hash = firstReader.GetHashCode();
+
+            Assert.That(first.Equals(second), Is.True);
+            Assert.That(firstReader.Equals(secondReader), Is.True);
+            Assert.That(firstReader.Equals((Bindable<int>)data.GetValue("game", "last", -1)), Is.False);
+
+            Assert.That(data.RemoveValue<int>("game", "first"), Is.True);
+            Assert.That(firstReader.Value, Is.EqualTo(20));
+
+            Assert.That(first.Equals(second), Is.True);
+            Assert.That(firstReader.Equals(secondReader), Is.True);
+            Assert.That(firstReader.GetHashCode(), Is.EqualTo(hash));
+            Assert.That(secondReader.GetHashCode(), Is.EqualTo(hash));
+        }
+
+        [Test]
         public void AllSubscriptionShapesReceiveChangesAndCanBeRemovedThroughAnotherHandle()
         {
             var data = new DragonDataEnvironment(Path.GetTempPath());

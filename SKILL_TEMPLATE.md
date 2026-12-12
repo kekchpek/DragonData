@@ -9,10 +9,10 @@ description: Подключение и использование DragonData в 
 
 Найдите пакет `com.kekchpek.dragon-data` в `Packages/manifest.json` или `Packages/com.kekchpek.dragon-data`. Для Git-зависимости точный коммит указан в `Packages/packages-lock.json`. Сверяйте примеры с README и публичным API установленного пакета. Для встроенного пакета его файлы лежат в `Packages/com.kekchpek.dragon-data`, для Git-зависимости — в каталоге пакета в `Library/PackageCache`.
 
-DragonData 0.6.1 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.6.1`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
+DragonData 0.6.2 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.6.2`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
 
 ```text
-"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.1"
+"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.2"
 ```
 
 Для ручной установки скилла скопируйте `SKILL_TEMPLATE.md` из пакета в `.agents/skills/dragondata/SKILL.md` в корне проекта.
@@ -22,6 +22,7 @@ DragonData 0.6.1 требует Unity 6.2 или новее. Для новой �
 - Импортируйте `Kekchpek.DragonData`. Получайте `Mutable<T>` через `DragonData.GetValue<T>(containerName, dataName, defaultValue)`. Ключ записи состоит из имени контейнера, типа `T` и имени записи, а `T` должен быть `unmanaged`. Для ссылочных типов используйте `GetReferenceValue<T>`. Вызов сразу создаёт отсутствующую запись с переданным начальным значением или с `default(T)`, если значение опущено. Для существующего ключа дескриптор обращается к текущему значению.
 - Для значений в памяти используйте `GetValue<T>(dataName)` для `unmanaged` или `GetReferenceValue<T>(dataName)` для ссылочных типов. Оба метода принимают начальное значение и создают отсутствующую запись в зарезервированном контейнере `__NO_SAVE_CONTAINER__`. `Save`, `SaveAll` и `Load` пропускают этот контейнер без обращения к диску.
 - Используйте `Value` или `Set(value)` для записи. `ForceSet(value)` уведомляет даже при равенстве значений. Передавайте `Bindable<T>` коду, которому нужны чтение и подписки. Преобразование из `Mutable<T>` неявное, оба дескриптора обращаются к одной записи.
+- Переиспользуйте дескрипторы `Mutable<T>` и `Bindable<T>` для часто читаемых записей. При чтении `Value` дескриптор использует кэшированный индекс записи и обновляет его при первом чтении после изменения раскладки хранилища.
 - Подписывайтесь через `Bind` и снимайте подписку тем же обработчиком через `Unbind`. Поддерживаются `Action`, `ChangeHandler<T>`, `Action<T>`, `Action<T, T>` для пары «предыдущее, новое» и `RefChangeHandler<T>` с параметром `in T`. Обработчик пары начинает получать вызовы со следующего уведомления. В остальных перегрузках используйте `callImmediately: false`, чтобы пропустить начальный вызов.
 - Для вычисляемых значений применяйте `ConvertTo`, `AggregateWith` и `Bindable.Aggregate`. Результат `Bindable<T>` вычисляется из текущих значений при чтении. Источники наблюдаются, пока у результата есть подписчики. Используйте функции без побочных эффектов.
 - Чтобы записать вычисляемый результат в контейнер, присвойте `destination.Value = computed.Value` или вызовите `destination.Proxy(computed)`. Прокси сразу копирует значение и отслеживает изменения источника до явной записи в `destination` или вызова `destination.StopProxying()`.

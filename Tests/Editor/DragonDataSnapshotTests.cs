@@ -93,6 +93,30 @@ namespace Kekchpek.DragonData.Tests
         }
 
         [Test]
+        public void ExistingHandlesFollowTheirKeysWhenSnapshotReordersEntries()
+        {
+            var target = new DragonDataEnvironment();
+            Bindable<int> first = target.GetValue("State", "first", 10);
+            var second = target.GetValue("State", "second", 20);
+            Assert.That(first.Value, Is.EqualTo(10));
+            Assert.That(second.Value, Is.EqualTo(20));
+
+            var source = new DragonDataEnvironment();
+            source.GetValue("State", "second", 200);
+            source.GetValue("State", "first", 100);
+            var frame = new Dictionary<string, byte[]> { ["State"] = source.CaptureContainer("State") };
+
+            target.ApplyContainerSnapshots(frame, () =>
+            {
+                Assert.That(first.Value, Is.EqualTo(100));
+                Assert.That(second.Value, Is.EqualTo(200));
+            });
+
+            Assert.That(first.Value, Is.EqualTo(100));
+            Assert.That(second.Value, Is.EqualTo(200));
+        }
+
+        [Test]
         public void SnapshotRejectsReservedNamesOversizeAndSaveableObjects()
         {
             const string runtimeOnly = "__NO_SAVE_CONTAINER__";

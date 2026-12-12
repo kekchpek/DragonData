@@ -10,7 +10,7 @@ DragonData requires Unity 6.2 or later. Run this command from your Unity project
 openupm add com.kekchpek.dragon-data
 ```
 
-You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.6.1`.
+You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.6.2`.
 
 For container synchronization over TCP, see the [DragonData Networking installation instructions](Networking~/README.md#install).
 
@@ -25,6 +25,10 @@ The Unity editor offers to install the Dragon Data skill to `.agents/skills/drag
 To install or refresh the skill manually, copy the core package's `SKILL_TEMPLATE.md` to `.agents/skills/dragondata/SKILL.md` in the project root.
 
 Unity offers a separate skill when DragonData Networking 0.1.1 or later is installed. [Install the Dragon Data Networking skill](Networking~/README.md#install-the-dragon-data-networking-skill)
+
+## Changes in 0.6.2
+
+- Reused `Bindable<T>` and `Mutable<T>` handles read stored values through a cached array index. The first read after a storage layout change refreshes the index.
 
 ## Changes in 0.6.1
 
@@ -277,7 +281,8 @@ DragonData.Load("Player", "default");
 
 - For saved `unmanaged` values, persistence requires matching field names, in-memory sizes and offsets, and platform byte order. Process-local pointers and handles represented by `IntPtr` or `UIntPtr` are excluded from saves.
 - Use each environment on one thread. Save and load are synchronous. On AOT builds, obtain handles for persisted types or register their converters before loading so the necessary typed subcontainers are available. Getting a handle before loading initializes its key immediately. A successful load replaces these initial entries with the saved contents.
-- Reuse handles on frequently executed paths. For custom structs, implement `IEquatable<T>` to avoid boxing during ordinary equality checks. Fixed-arity computed values evaluate without a temporary values array. The collection overload of `Aggregate` passes a fresh array to its function on each evaluation.
+- Reuse `Mutable<T>` and `Bindable<T>` handles for frequently read entries. Reading a stored entry through `Value` uses a cached index and refreshes it on the first read after the storage layout changes.
+- For custom structs, implement `IEquatable<T>` to avoid boxing during ordinary equality checks. Fixed-arity computed values evaluate without a temporary values array. The collection overload of `Aggregate` passes a fresh array to its function on each evaluation.
 
 ## Run tests
 

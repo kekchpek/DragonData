@@ -24,6 +24,27 @@ namespace Kekchpek.DragonData
         internal abstract void ConnectComputed(string name, Action handler);
         internal abstract void DisconnectComputed(string name, Action handler);
 
+        internal sealed class ReadIndexCache
+        {
+            internal readonly string Name;
+            internal int Index;
+            internal ulong LayoutVersion;
+            internal int MissingAtCount;
+
+            internal ReadIndexCache(string name, int index = -1, ulong layoutVersion = 0, int missingAtCount = 0)
+            {
+                Name = name;
+                Index = index;
+                LayoutVersion = layoutVersion;
+                MissingAtCount = missingAtCount;
+            }
+
+            // Handle equality includes the entry name regardless of the cached position.
+            public override bool Equals(object obj) => obj is ReadIndexCache other && Name == other.Name;
+
+            public override int GetHashCode() => Name.GetHashCode();
+        }
+
         internal void Save(Stream stream)
         {
             using var writer = new BinaryWriter(stream, TextEncoding, leaveOpen: true);
@@ -39,6 +60,7 @@ namespace Kekchpek.DragonData
         private Dictionary<string, int> indexes;
         private string[] namesByIndex;
         private T[] values = Array.Empty<T>();
+        private ulong layoutVersion;
         private Dictionary<string, HandlersCollection<Action>> blindHandlers;
         private Dictionary<string, HandlersCollection<ChangeHandler<T>>> changeHandlers;
         private Dictionary<string, HandlersCollection<Action<T, T>>> fullHandlers;
@@ -58,6 +80,36 @@ namespace Kekchpek.DragonData
         internal sealed override int Count => indexes?.Count ?? 0;
         protected Dictionary<string, int> Indexes => indexes;
         protected ReadOnlySpan<T> Values => values.AsSpan(0, Count);
+
+        internal ReadIndexCache CreateReadIndexCache(string name, in T defaultValue, bool initialize)
+        {
+            var index = initialize ? EnsureValue(name, in defaultValue) : FindIndex(name);
+            return new ReadIndexCache(name, index, layoutVersion, index < 0 ? Count : 0);
+        }
+
+        internal T Get(ReadIndexCache cache, in T defaultValue)
+        {
+            if (computed != null)
+                return computed.Source.Evaluate();
+
+            var index = cache.Index;
+            if (cache.LayoutVersion == layoutVersion)
+            {
+                if (index >= 0)
+                    return values[index];
+                // Appends can make a missing name available without moving existing entries.
+                if (cache.MissingAtCount == Count)
+                    return defaultValue;
+            }
+
+            index = FindIndex(cache.Name);
+            cache.Index = index;
+            cache.LayoutVersion = layoutVersion;
+            if (index >= 0)
+                return values[index];
+            cache.MissingAtCount = Count;
+            return defaultValue;
+        }
 
         internal T Get(string name, in T defaultValue)
         {
@@ -94,6 +146,7 @@ namespace Kekchpek.DragonData
             values[lastIndex] = default;
             if (namesByIndex != null)
                 namesByIndex[lastIndex] = null;
+            layoutVersion = unchecked(layoutVersion + 1);
             Container?.MarkChanged();
 
             // Unbinding can call user code, so the stored data must already be consistent.
@@ -272,6 +325,7 @@ namespace Kekchpek.DragonData
             indexes = typed?.indexes;
             namesByIndex = typed?.namesByIndex;
             values = typed?.values ?? Array.Empty<T>();
+            layoutVersion = unchecked(layoutVersion + 1);
         }
 
         internal sealed override Action PrepareSnapshotNotification(Subcontainer replacement)
@@ -328,14 +382,15 @@ namespace Kekchpek.DragonData
             indexes = loadedIndexes;
             values = loadedValues;
             namesByIndex = null;
+            layoutVersion = unchecked(layoutVersion + 1);
         }
 
-        internal void EnsureValue(string name, in T defaultValue)
+        internal int EnsureValue(string name, in T defaultValue)
         {
             indexes ??= new Dictionary<string, int>(StringComparer.Ordinal);
-            if (indexes.ContainsKey(name))
-                return;
-            var index = indexes.Count;
+            if (indexes.TryGetValue(name, out var index))
+                return index;
+            index = indexes.Count;
             if (index == values.Length)
             {
                 var capacity = index == 0 ? 4 : checked(index * 2);
@@ -348,6 +403,7 @@ namespace Kekchpek.DragonData
             if (namesByIndex != null)
                 namesByIndex[index] = name;
             Container?.MarkChanged();
+            return index;
         }
 
         private int FindIndex(string name) => indexes != null && indexes.TryGetValue(name, out var index) ? index : -1;

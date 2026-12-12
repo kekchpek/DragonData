@@ -11,7 +11,7 @@ description: Подключение DragonData Networking в Unity. Синхро
 
 ```json
 {
-  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.1",
+  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.2",
   "com.kekchpek.dragon-data.networking": "https://github.com/kekchpek/DragonData.git?path=/Networking~#v0.6.1"
 }
 ```

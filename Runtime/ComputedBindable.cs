@@ -139,13 +139,14 @@ namespace Kekchpek.DragonData
 
     internal sealed class FunctionComputedSource<T> : ComputedSource<T>
     {
+        private static readonly Subcontainer.ReadIndexCache CachedReadIndex = new(DataName);
         private readonly Func<T> _evaluate;
 
         private FunctionComputedSource(Func<T> evaluate, ComputedDependency[] dependencies) : base(dependencies)
             => _evaluate = evaluate;
 
         internal static Bindable<T> Create(Func<T> evaluate, params ComputedDependency[] dependencies)
-            => new Bindable<T>(new Subcontainer<T>(new FunctionComputedSource<T>(evaluate, dependencies)), DataName,
+            => new Bindable<T>(new Subcontainer<T>(new FunctionComputedSource<T>(evaluate, dependencies)), CachedReadIndex,
                 default);
 
         internal override T Evaluate() => _evaluate();

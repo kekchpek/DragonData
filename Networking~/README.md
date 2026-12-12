@@ -4,11 +4,11 @@ DragonData Networking synchronizes named DragonData containers over TCP. It also
 
 ## Install
 
-DragonData Networking 0.1.1 requires Unity 6.2 or later. To install it with DragonData 0.6.1 from Git, add both entries to `dependencies` in `Packages/manifest.json`.
+DragonData Networking 0.1.1 requires Unity 6.2 or later. To install it with DragonData 0.6.2 from Git, add both entries to `dependencies` in `Packages/manifest.json`.
 
 ```json
 {
-  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.1",
+  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.2",
   "com.kekchpek.dragon-data.networking": "https://github.com/kekchpek/DragonData.git?path=/Networking~#v0.6.1"
 }
 ```
