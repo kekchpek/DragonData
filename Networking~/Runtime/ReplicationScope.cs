@@ -30,6 +30,7 @@ namespace Kekchpek.DragonData.Networking
         private readonly Dictionary<ushort, Field> fields = new Dictionary<ushort, Field>();
         private readonly HashSet<(string Container, string Key, Type Type, bool IsList)> registrations =
             new HashSet<(string, string, Type, bool)>();
+        private Dictionary<ushort, LatestField> latestFields;
         private bool sealedScope;
 
         public ReplicationScope(DragonDataEnvironment environment)
@@ -42,6 +43,21 @@ namespace Kekchpek.DragonData.Networking
             var address = CheckRegistration(id, containerName, key, codec, isList: false);
             var handle = environment.GetValue(containerName, key, defaultValue);
             fields.Add(id, new ValueField<T>(handle, codec));
+            registrations.Add(address);
+            return handle;
+        }
+
+        /// <summary>Registers a client-written value for latest-value frames and returns its local handle.</summary>
+        /// <remarks>Register only fields that the session's client may write. The server skips values rejected
+        /// by the optional validator. Write to the handle on the client to publish a new value.</remarks>
+        public Mutable<T> RegisterLatestValue<T>(ushort id, string containerName, string key,
+            ReplicationCodec<T> codec, T defaultValue = default, Predicate<T> validator = null) where T : unmanaged
+        {
+            var address = CheckRegistration(id, containerName, key, codec, isList: false);
+            var handle = environment.GetValue(containerName, key, defaultValue);
+            var field = new LatestField(new ValueField<T>(handle, codec),
+                validator == null ? null : value => validator((T)value));
+            (latestFields ??= new Dictionary<ushort, LatestField>()).Add(id, field);
             registrations.Add(address);
             return handle;
         }
@@ -87,6 +103,65 @@ namespace Kekchpek.DragonData.Networking
             batch.Commit(onApplied);
         }
 
+        internal LatestFrame CaptureLatest(ulong sequence, bool refresh)
+        {
+            if (latestFields == null)
+                return null;
+
+            Dictionary<ushort, object> values = null;
+            foreach (var pair in latestFields)
+            {
+                var field = pair.Value;
+                if (!refresh && field.LastSent != null && field.Value.CurrentEquals(field.LastSent))
+                    continue;
+
+                (values ??= new Dictionary<ushort, object>()).Add(pair.Key, field.Value.Capture());
+            }
+            if (values == null)
+                return null;
+
+            var frame = LatestFrame.FromOwnedPayload(sequence, Encode(values, latest: true));
+            foreach (var pair in values)
+                latestFields[pair.Key].LastSent = pair.Value;
+            return frame;
+        }
+
+        internal bool ApplyLatest(LatestFrame frame, Action onApplied)
+        {
+            Dictionary<ushort, object> values;
+            try
+            {
+                values = Decode(frame.Payload, requireSnapshot: false, latest: true);
+            }
+            catch (EndOfStreamException error)
+            {
+                throw new InvalidDataException("A latest-value frame ended before all fields were read.", error);
+            }
+
+            List<(LatestField Field, object Value)> accepted = null;
+            foreach (var pair in values)
+            {
+                var field = latestFields[pair.Key];
+                if (frame.Sequence <= field.ReceivedThrough || (field.Validator != null && !field.Validator(pair.Value)))
+                    continue;
+
+                (accepted ??= new List<(LatestField, object)>()).Add((field, pair.Value));
+            }
+            if (accepted == null)
+                return false;
+
+            using var batch = environment.BeginBatch();
+            foreach (var entry in accepted)
+                entry.Field.Value.Stage(batch, entry.Value);
+            batch.Commit(() =>
+            {
+                foreach (var entry in accepted)
+                    entry.Field.ReceivedThrough = frame.Sequence;
+                onApplied();
+            });
+            return true;
+        }
+
         internal bool Equal(ushort id, object left, object right)
             => ReferenceEquals(left, right) || GetField(id).Equal(left, right);
 
@@ -114,7 +189,7 @@ namespace Kekchpek.DragonData.Networking
             return items.ToArray();
         }
 
-        internal byte[] Encode(IReadOnlyDictionary<ushort, object> values)
+        internal byte[] Encode(IReadOnlyDictionary<ushort, object> values, bool latest = false)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream);
@@ -122,7 +197,7 @@ namespace Kekchpek.DragonData.Networking
             var remainingBytes = MaximumDecodedBytes;
             foreach (var value in values)
             {
-                var field = GetField(value.Key);
+                var field = GetField(value.Key, latest);
                 field.Charge(ref remainingBytes, value.Value);
                 writer.Write(value.Key);
                 field.Write(writer, value.Value);
@@ -132,7 +207,7 @@ namespace Kekchpek.DragonData.Networking
             return stream.ToArray();
         }
 
-        internal Dictionary<ushort, object> Decode(ReadOnlyMemory<byte> payload, bool requireSnapshot)
+        internal Dictionary<ushort, object> Decode(ReadOnlyMemory<byte> payload, bool requireSnapshot, bool latest = false)
         {
             if (payload.Length < sizeof(int) || payload.Length > MaximumPayloadBytes)
                 throw new InvalidDataException("Invalid replication payload length.");
@@ -142,7 +217,8 @@ namespace Kekchpek.DragonData.Networking
             using var stream = new MemoryStream(segment.Array, segment.Offset, segment.Count, writable: false);
             using var reader = new BinaryReader(stream);
             var count = reader.ReadInt32();
-            if (count < 0 || count > fields.Count || (requireSnapshot && count != fields.Count))
+            var fieldCount = latest ? latestFields?.Count ?? 0 : fields.Count;
+            if (count < 0 || count > fieldCount || (requireSnapshot && count != fieldCount))
                 throw new InvalidDataException("Invalid replicated field count.");
 
             var state = new Dictionary<ushort, object>(count);
@@ -150,7 +226,8 @@ namespace Kekchpek.DragonData.Networking
             for (var index = 0; index < count; index++)
             {
                 var id = reader.ReadUInt16();
-                if (!fields.TryGetValue(id, out var field) || state.ContainsKey(id))
+                var field = FindField(id, latest);
+                if (field == null || state.ContainsKey(id))
                     throw new InvalidDataException($"Unknown or repeated replicated field {id}.");
                 state.Add(id, field.Read(reader, ref remainingBytes));
             }
@@ -170,7 +247,7 @@ namespace Kekchpek.DragonData.Networking
                 throw new ArgumentNullException(nameof(containerName));
             if (key == null)
                 throw new ArgumentNullException(nameof(key));
-            if (fields.ContainsKey(id))
+            if (fields.ContainsKey(id) || latestFields?.ContainsKey(id) == true)
                 throw new ArgumentException($"Replicated field {id} is already registered.", nameof(id));
             var address = (containerName, key, typeof(T), isList);
             if (registrations.Contains(address))
@@ -178,11 +255,16 @@ namespace Kekchpek.DragonData.Networking
             return address;
         }
 
-        private Field GetField(ushort id)
+        private Field GetField(ushort id, bool latest = false)
+            => FindField(id, latest) ?? throw new ArgumentException($"Replicated field {id} has not been registered.", nameof(id));
+
+        private Field FindField(ushort id, bool latest)
         {
-            if (fields.TryGetValue(id, out var field))
-                return field;
-            throw new ArgumentException($"Replicated field {id} has not been registered.", nameof(id));
+            if (latest)
+                return latestFields != null && latestFields.TryGetValue(id, out var entry) ? entry.Value : null;
+
+            fields.TryGetValue(id, out var field);
+            return field;
         }
 
         private static bool FitsDecodedBudget<T>(int length) where T : unmanaged
@@ -212,6 +294,7 @@ namespace Kekchpek.DragonData.Networking
             internal abstract bool IsList { get; }
             internal abstract object Capture();
             internal abstract bool Equal(object left, object right);
+            internal virtual bool CurrentEquals(object value) => Equal(Capture(), value);
             internal abstract void Stage(DragonDataBatch batch, object value);
             internal abstract long MeasurePayload(object value);
             internal abstract void Write(BinaryWriter writer, object value);
@@ -223,6 +306,20 @@ namespace Kekchpek.DragonData.Networking
                 if (bytes > remainingBytes)
                     throw new InvalidDataException("Decoded replication payload exceeds the configured limit.");
                 remainingBytes -= (int)bytes;
+            }
+        }
+
+        private sealed class LatestField
+        {
+            internal readonly Field Value;
+            internal readonly Predicate<object> Validator;
+            internal object LastSent;
+            internal ulong ReceivedThrough;
+
+            internal LatestField(Field value, Predicate<object> validator)
+            {
+                Value = value;
+                Validator = validator;
             }
         }
 
@@ -240,6 +337,7 @@ namespace Kekchpek.DragonData.Networking
             internal override bool IsList => false;
             internal override object Capture() => handle.Value;
             internal override bool Equal(object left, object right) => EqualityComparer<T>.Default.Equals((T)left, (T)right);
+            internal override bool CurrentEquals(object value) => EqualityComparer<T>.Default.Equals(handle.Value, (T)value);
 
             internal override void Stage(DragonDataBatch batch, object value)
                 => batch.Set(handle, (T)value);

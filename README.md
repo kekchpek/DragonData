@@ -10,21 +10,26 @@ DragonData requires Unity 6.2 or later. Run this command from your Unity project
 openupm add com.kekchpek.dragon-data
 ```
 
-You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.6.2`.
+You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.7.0`.
 
-For container synchronization over TCP, see the [DragonData Networking installation instructions](Networking~/README.md#install).
+For client/server replication over your application's transport, see the [DragonData Networking installation instructions](Networking~/README.md#install).
 
 ### Install the Dragon Data skill
 
-The Unity editor offers to install the Dragon Data skill to `.agents/skills/dragondata/SKILL.md` in the project root. It checks when Unity opens and when the package is installed or updated. It prompts when the file is missing or the package version changes. A skill already present on the first check is treated as current.
+The Unity editor offers to install the Dragon Data skill to `.agents/skills/dragondata/SKILL.md` in the project root. It offers an update when the installed file differs from the packaged template, even by one character. Unity checks when the editor opens, when the package is installed or updated, and when it imports the template.
 
-- **Install** copies the packaged skill into the project. When the prompt offers an update, choosing **Install** replaces the existing `SKILL.md`.
-- **Close** dismisses the prompt for the current editor session.
-- **Don't Ask Again** suppresses the prompt for this project until the DragonData package version changes.
+- **Install** copies the packaged skill into the project. **Update** replaces the existing `SKILL.md` with the packaged copy.
+- **Close** dismisses the prompt for this template during the current editor session.
+- **Don't Ask Again** suppresses prompts for this template in the current project. Changes to the packaged template can trigger a new prompt.
 
 To install or refresh the skill manually, copy the core package's `SKILL_TEMPLATE.md` to `.agents/skills/dragondata/SKILL.md` in the project root.
 
-Unity offers a separate skill when DragonData Networking 0.1.1 or later is installed. [Install the Dragon Data Networking skill](Networking~/README.md#install-the-dragon-data-networking-skill)
+Unity offers a separate skill for the installed networking package. [Install the Dragon Data Networking skill](Networking~/README.md#install-the-dragon-data-networking-skill)
+
+## Changes in 0.7.0
+
+- The Unity editor compares each installed skill with its packaged template byte for byte and offers an update when the contents differ.
+- The networking package moves to registered commands and explicit client/server replication over the application's transport. It adds latest-value updates from client to server and removes the built-in TCP API. [Networking 0.2.0](Networking~/README.md#changes-in-020)
 
 ## Changes in 0.6.2
 
@@ -42,7 +47,7 @@ Unity offers a separate skill when DragonData Networking 0.1.1 or later is insta
 
 - Commit scalar updates and list edits together with `BeginBatch()`.
 - Use `BindableList<T>` for list subscriptions and range updates. See [migration from HyperList](#migrating-from-hyperlistt) for replacements for writable buffer access. Existing save files use the same format.
-- Capture and apply named-container snapshots in memory. The optional networking package connects shared DragonData environments over TCP using container names.
+- Capture and apply named-container snapshots in memory.
 - The Unity editor can install or update the bundled DragonData skill.
 
 ## Changes in 0.4.0
@@ -146,6 +151,8 @@ Each environment can have one active batch. Another `BeginBatch()` on that envir
 Stage replacements for existing values from the same environment. Stop an active proxy before batching a write to its target. For references, stage a replacement object with `batch.Set`. Writes to an object's fields bypass DragonData. Use the batch on the environment's owning thread.
 
 ## In-memory container snapshots
+
+The core DragonData package provides these APIs for capturing and applying state in memory.
 
 Use `DragonData.SharedEnvironment` to access the environment used by the static facade. `GetContainerRevision(name)` detects changes to a named container without enumerating its contents. `CaptureContainer(name)` creates an in-memory snapshot of its unmanaged values and lists. An absent container produces an empty snapshot. The default limit is 4 MiB. Keep snapshot producers and consumers on compatible type layouts.
 

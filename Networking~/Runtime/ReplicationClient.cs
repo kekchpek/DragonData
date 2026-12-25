@@ -10,27 +10,53 @@ namespace Kekchpek.DragonData.Networking
     public sealed class ReplicationClient
     {
         private readonly ReplicationScope scope;
+        private readonly Func<ReplicationInput, bool> trySendCommand;
+        private readonly ReplicationCommandRegistry commands = new ReplicationCommandRegistry();
         private readonly double predictionTimeout;
+        private readonly double latestRefreshInterval;
         private readonly int maxPendingPredictions;
         private readonly int maxPendingPayloadBytes;
         private readonly List<PendingPrediction> pending = new List<PendingPrediction>();
         private Dictionary<ushort, object> confirmed;
         private Dictionary<ushort, object> visible;
+        private ReplicationInput? unsentCommand;
         private ulong submittedThrough;
         private ulong requiredRevision;
         private ulong requiredProcessedThrough;
+        private ulong latestSequence;
         private long pendingPayloadBytes;
         private double lastTime = double.NegativeInfinity;
         private double lastRequestTime = double.NegativeInfinity;
+        private double lastLatestRefresh = double.NegativeInfinity;
         private bool updating;
 
-        public ReplicationClient(ReplicationScope scope, TimeSpan? predictionTimeout = null,
-            int maxPendingPredictions = 256, int maxPendingPayloadBytes = ReplicationScope.MaximumPayloadBytes)
+        /// <summary>Creates a client with the default latest-value refresh interval.</summary>
+        public ReplicationClient(ReplicationScope scope, Func<ReplicationInput, bool> trySendCommand,
+            TimeSpan? predictionTimeout, int maxPendingPredictions, int maxPendingPayloadBytes)
+            : this(scope, trySendCommand, predictionTimeout, maxPendingPredictions, maxPendingPayloadBytes, null) { }
+
+        /// <summary>Creates a client which hands off commands to an ordered, reliable transport.</summary>
+        /// <param name="scope">The scope for this session.</param>
+        /// <param name="trySendCommand">Enqueues a command for delivery. Return false when the transport cannot accept it yet.
+        /// The callback must not reenter this client.</param>
+        /// <param name="predictionTimeout">The age after which a pending prediction requests a snapshot.</param>
+        /// <param name="maxPendingPredictions">The maximum number of groups in the prediction journal.</param>
+        /// <param name="maxPendingPayloadBytes">The maximum number of value bytes in the prediction journal.</param>
+        /// <param name="latestRefreshInterval">How often to include unchanged latest values to recover from packet loss.
+        /// Defaults to 250 milliseconds.</param>
+        public ReplicationClient(ReplicationScope scope, Func<ReplicationInput, bool> trySendCommand,
+            TimeSpan? predictionTimeout = null,
+            int maxPendingPredictions = 256, int maxPendingPayloadBytes = ReplicationScope.MaximumPayloadBytes,
+            TimeSpan? latestRefreshInterval = null)
         {
             this.scope = scope ?? throw new ArgumentNullException(nameof(scope));
+            this.trySendCommand = trySendCommand ?? throw new ArgumentNullException(nameof(trySendCommand));
             this.predictionTimeout = (predictionTimeout ?? TimeSpan.FromSeconds(5)).TotalSeconds;
             if (this.predictionTimeout <= 0)
                 throw new ArgumentOutOfRangeException(nameof(predictionTimeout));
+            this.latestRefreshInterval = (latestRefreshInterval ?? TimeSpan.FromMilliseconds(250)).TotalSeconds;
+            if (this.latestRefreshInterval <= 0)
+                throw new ArgumentOutOfRangeException(nameof(latestRefreshInterval));
             if (maxPendingPredictions <= 0)
                 throw new ArgumentOutOfRangeException(nameof(maxPendingPredictions));
             if (maxPendingPayloadBytes <= 0)
@@ -49,50 +75,82 @@ namespace Kekchpek.DragonData.Networking
         /// <summary>The last input already accounted for by the installed authoritative state.</summary>
         public ulong ProcessedThrough { get; private set; }
 
-        /// <summary>Applies an optional local prediction and returns the input to send over the reliable ordered channel.</summary>
-        /// <remarks>Supply monotonically increasing seconds. A null prediction submits just the input. Send inputs in the order returned.</remarks>
-        public ReplicationInput Predict(ushort commandId, ReadOnlyMemory<byte> commandPayload, ReplicationPatch prediction,
-            double nowSeconds)
+        /// <summary>Registers a local command handler for this client.</summary>
+        /// <remarks>Return a patch for this client's scope, or null to submit just the input. Use a patch for changes to scope fields.</remarks>
+        public void RegisterCommand(ushort commandId, Func<ReadOnlyMemory<byte>, ReplicationPatch> handler)
+        {
+            if (updating)
+                throw new InvalidOperationException("The replication client is already updating.");
+            commands.Register(commandId, handler);
+        }
+
+        /// <summary>Executes a registered command locally and hands off its input to the transport.</summary>
+        /// <returns>The sequence of the queued command.</returns>
+        /// <remarks>Supply monotonic seconds. If the transport declines the command or throws while accepting it,
+        /// the client retains it for <see cref="TryFlushCommand"/>. A later command first retries that handoff
+        /// and throws if the transport continues to decline it.</remarks>
+        public ulong ExecuteCommand(ushort commandId, ReadOnlyMemory<byte> commandPayload, double nowSeconds)
         {
             BeginUpdate();
             try
             {
                 if (confirmed == null)
-                    throw new InvalidOperationException("Install an initial authoritative snapshot before submitting inputs.");
-                if (prediction != null && !ReferenceEquals(prediction.Scope, scope))
-                    throw new ArgumentException("The prediction belongs to another replication scope.", nameof(prediction));
+                    throw new InvalidOperationException("Install an initial authoritative snapshot before executing commands.");
+                if (!commands.TryGetHandler(commandId, out var handler))
+                    throw new ArgumentException($"Command {commandId} is not registered.", nameof(commandId));
                 CheckTime(nowSeconds);
+                if (!TrySendUnsentCommand())
+                    throw new InvalidOperationException("The previous command is still waiting for the transport.");
 
-                var sequence = checked(submittedThrough + 1);
-                var input = new ReplicationInput(sequence, commandId, commandPayload);
-                if (prediction == null || prediction.Writes.Count == 0)
-                {
-                    submittedThrough = sequence;
-                    return input;
-                }
+                var input = new ReplicationInput(checked(submittedThrough + 1), commandId, commandPayload);
+                var patch = handler(input.Payload);
+                if (patch != null)
+                    ApplyLocalPatch(patch, input.Sequence, nowSeconds);
 
-                var append = !CanCompact(sequence, prediction);
-                var since = append ? nowSeconds : pending[pending.Count - 1].Since;
-                var bytes = prediction.PayloadBytes;
-                var nextPayloadBytes = pendingPayloadBytes + bytes - (append ? 0 : pending[pending.Count - 1].PayloadBytes);
-                if ((append && pending.Count == maxPendingPredictions) || nextPayloadBytes > maxPendingPayloadBytes)
-                    throw new InvalidOperationException("The prediction journal is full. Wait for state progress or submit without prediction.");
+                submittedThrough = input.Sequence;
+                unsentCommand = input;
+                TrySendUnsentCommand();
+                return input.Sequence;
+            }
+            finally
+            {
+                updating = false;
+            }
+        }
 
-                prediction.Seal();
-                var group = new PendingPrediction(sequence, since, prediction, bytes);
-                var writes = prediction.Matches(visible) ? prediction.Writes : null;
-                Publish(writes, () =>
-                {
-                    if (writes != null)
-                        UpdateValues(visible, writes);
-                    if (append)
-                        pending.Add(group);
-                    else
-                        pending[pending.Count - 1] = group;
-                    pendingPayloadBytes = nextPayloadBytes;
-                    submittedThrough = sequence;
-                });
-                return input;
+        /// <summary>Retries handing off a queued command without running its handler again.</summary>
+        /// <returns>True when there is no command waiting for transport capacity.</returns>
+        public bool TryFlushCommand()
+        {
+            BeginUpdate();
+            try
+            {
+                return TrySendUnsentCommand();
+            }
+            finally
+            {
+                updating = false;
+            }
+        }
+
+        /// <summary>Captures changed latest values and periodically refreshes all of them.</summary>
+        /// <returns>A frame to deliver independently of commands, or null when no values are due.</returns>
+        /// <remarks>Use the same monotonic clock as <see cref="ExecuteCommand"/>. The application delivers the returned frame.</remarks>
+        public LatestFrame FlushLatest(double nowSeconds)
+        {
+            BeginUpdate();
+            try
+            {
+                CheckTime(nowSeconds);
+                var refresh = nowSeconds - lastLatestRefresh >= latestRefreshInterval;
+                var frame = scope.CaptureLatest(checked(latestSequence + 1), refresh);
+                if (frame == null)
+                    return null;
+
+                latestSequence = frame.Sequence;
+                if (refresh)
+                    lastLatestRefresh = nowSeconds;
+                return frame;
             }
             finally
             {
@@ -156,6 +214,8 @@ namespace Kekchpek.DragonData.Networking
                     submittedThrough = Math.Max(submittedThrough, frame.ProcessedThrough);
                     Revision = frame.Revision;
                     ProcessedThrough = frame.ProcessedThrough;
+                    if (unsentCommand.HasValue && unsentCommand.Value.Sequence <= ProcessedThrough)
+                        unsentCommand = null;
                 });
                 return true;
             }
@@ -166,7 +226,7 @@ namespace Kekchpek.DragonData.Networking
         }
 
         /// <summary>Requests a snapshot after a missing base or an overdue prediction.</summary>
-        /// <remarks>Supply monotonic seconds from the same clock as <see cref="Predict"/>. Retries are spaced by the prediction timeout.</remarks>
+        /// <remarks>Supply monotonic seconds from the same clock as <see cref="ExecuteCommand"/>. Retries are spaced by the prediction timeout.</remarks>
         public bool TryRequestResync(double nowSeconds, out ResyncRequest request)
         {
             if (updating)
@@ -180,6 +240,46 @@ namespace Kekchpek.DragonData.Networking
 
             lastRequestTime = nowSeconds;
             request = new ResyncRequest(Revision, submittedThrough);
+            return true;
+        }
+
+        private void ApplyLocalPatch(ReplicationPatch patch, ulong sequence, double nowSeconds)
+        {
+            if (!ReferenceEquals(patch.Scope, scope))
+                throw new InvalidOperationException("The command handler returned a patch for a different replication scope.");
+            if (patch.Writes.Count == 0)
+                return;
+
+            var append = !CanCompact(sequence, patch);
+            var since = append ? nowSeconds : pending[pending.Count - 1].Since;
+            var bytes = patch.PayloadBytes;
+            var nextPayloadBytes = pendingPayloadBytes + bytes - (append ? 0 : pending[pending.Count - 1].PayloadBytes);
+            if ((append && pending.Count == maxPendingPredictions) || nextPayloadBytes > maxPendingPayloadBytes)
+                throw new InvalidOperationException("The prediction journal is full. Wait for state progress before executing this command.");
+
+            patch.Seal();
+            var group = new PendingPrediction(sequence, since, patch, bytes);
+            var writes = patch.Matches(visible) ? patch.Writes : null;
+            Publish(writes, () =>
+            {
+                if (writes != null)
+                    UpdateValues(visible, writes);
+                if (append)
+                    pending.Add(group);
+                else
+                    pending[pending.Count - 1] = group;
+                pendingPayloadBytes = nextPayloadBytes;
+            });
+        }
+
+        private bool TrySendUnsentCommand()
+        {
+            if (!unsentCommand.HasValue)
+                return true;
+            if (!trySendCommand(unsentCommand.Value))
+                return false;
+
+            unsentCommand = null;
             return true;
         }
 
@@ -250,7 +350,7 @@ namespace Kekchpek.DragonData.Networking
             }
             catch (Exception exception) when (committed)
             {
-                // A failed subscriber must not consume an input number without returning its command.
+                // A failed subscriber must not prevent a committed command from reaching the transport.
                 Debug.LogException(exception);
             }
         }

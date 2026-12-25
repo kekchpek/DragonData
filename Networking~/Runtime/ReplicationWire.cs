@@ -50,6 +50,29 @@ namespace Kekchpek.DragonData.Networking
         public ReadOnlyMemory<byte> Payload => payload;
     }
 
+    /// <summary>A numbered batch of latest-value updates for a single session.</summary>
+    /// <remarks>Each field is a complete value, so frames can be lost or received out of order.</remarks>
+    public sealed class LatestFrame
+    {
+        public LatestFrame(ulong sequence, ReadOnlyMemory<byte> payload) : this(sequence, payload, copyPayload: true) { }
+
+        private LatestFrame(ulong sequence, ReadOnlyMemory<byte> payload, bool copyPayload)
+        {
+            if (sequence == 0)
+                throw new ArgumentOutOfRangeException(nameof(sequence));
+            if (payload.Length > ReplicationScope.MaximumPayloadBytes)
+                throw new ArgumentOutOfRangeException(nameof(payload));
+            Sequence = sequence;
+            Payload = copyPayload ? payload.ToArray() : payload;
+        }
+
+        internal static LatestFrame FromOwnedPayload(ulong sequence, byte[] payload)
+            => new LatestFrame(sequence, payload ?? throw new ArgumentNullException(nameof(payload)), copyPayload: false);
+
+        public ulong Sequence { get; }
+        public ReadOnlyMemory<byte> Payload { get; }
+    }
+
     /// <summary>Requests a snapshot of the scope bound to this session.</summary>
     public readonly struct ResyncRequest
     {
@@ -63,7 +86,8 @@ namespace Kekchpek.DragonData.Networking
         public ulong AfterInputSequence { get; }
     }
 
-    /// <summary>Encodes one replication message per packet for an ordered, reliable message transport.</summary>
+    /// <summary>Encodes one replication message per packet.</summary>
+    /// <remarks>Commands, state frames and resync requests use reliable, ordered delivery. Latest frames support unreliable, unordered delivery.</remarks>
     public static class ReplicationWire
     {
         public const int MaximumCommandBytes = 64 * 1024;
@@ -73,9 +97,11 @@ namespace Kekchpek.DragonData.Networking
         private const byte DeltaKind = 2;
         private const byte SnapshotKind = 3;
         private const byte ResyncKind = 4;
+        private const byte LatestKind = 5;
         private const int InputHeader = 12;
         private const int StateHeader = 26;
         private const int ResyncHeader = 18;
+        private const int LatestHeader = 10;
 
         public static byte[] Encode(ReplicationInput input)
         {
@@ -105,6 +131,16 @@ namespace Kekchpek.DragonData.Networking
             var packet = Create(ResyncKind, ResyncHeader);
             BinaryPrimitives.WriteUInt64LittleEndian(packet.AsSpan(2), request.KnownRevision);
             BinaryPrimitives.WriteUInt64LittleEndian(packet.AsSpan(10), request.AfterInputSequence);
+            return packet;
+        }
+
+        public static byte[] Encode(LatestFrame frame)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+            var packet = Create(LatestKind, LatestHeader + frame.Payload.Length);
+            BinaryPrimitives.WriteUInt64LittleEndian(packet.AsSpan(2), frame.Sequence);
+            frame.Payload.Span.CopyTo(packet.AsSpan(LatestHeader));
             return packet;
         }
 
@@ -140,6 +176,17 @@ namespace Kekchpek.DragonData.Networking
                 throw new InvalidDataException("Expected a replication resync request.");
             return new ResyncRequest(BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(2)),
                 BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(10)));
+        }
+
+        public static LatestFrame DecodeLatest(ReadOnlyMemory<byte> packet)
+        {
+            var bytes = Validate(packet, LatestHeader, ReplicationScope.MaximumPayloadBytes);
+            if (bytes[1] != LatestKind)
+                throw new InvalidDataException("Expected a latest-value frame.");
+            var sequence = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(2));
+            if (sequence == 0)
+                throw new InvalidDataException("A latest-value frame must have a positive sequence.");
+            return new LatestFrame(sequence, packet.Slice(LatestHeader));
         }
 
         private static byte[] Create(byte kind, int size)

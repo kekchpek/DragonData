@@ -9,13 +9,15 @@ description: Подключение и использование DragonData в 
 
 Найдите пакет `com.kekchpek.dragon-data` в `Packages/manifest.json` или `Packages/com.kekchpek.dragon-data`. Для Git-зависимости точный коммит указан в `Packages/packages-lock.json`. Сверяйте примеры с README и публичным API установленного пакета. Для встроенного пакета его файлы лежат в `Packages/com.kekchpek.dragon-data`, для Git-зависимости — в каталоге пакета в `Library/PackageCache`.
 
-DragonData 0.6.2 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.6.2`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
+DragonData 0.7.0 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.7.0`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
 
 ```text
-"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.6.2"
+"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.7.0"
 ```
 
-Для ручной установки скилла скопируйте `SKILL_TEMPLATE.md` из пакета в `.agents/skills/dragondata/SKILL.md` в корне проекта.
+Unity предлагает установить отсутствующий скилл. Установленный `SKILL.md` сравнивается с шаблоном побайтово. При отличии **Update** заменяет его содержимым шаблона, а **Don't Ask Again** скрывает предложение для текущего содержимого шаблона. Для ручной установки скопируйте `SKILL_TEMPLATE.md` из пакета в `.agents/skills/dragondata/SKILL.md` в корне проекта.
+
+Для сетевой репликации используйте скилл `dragondata-networking` из дополнительного пакета `com.kekchpek.dragon-data.networking`. Его `SKILL_TEMPLATE.md` описывает регистрацию полей, выполнение команд с предсказанием и передачу последних значений через транспорт приложения.
 
 ## Данные и подписки
 
@@ -101,6 +103,18 @@ DragonData.Load("Player", "default");
 inventory.Add(42);
 DragonData.Save("Player");
 ```
+
+### Большие коллекции сущностей
+
+Если на карте много сущностей и их часто добавляют и удаляют, рассмотрите отдельный именованный контейнер, например `Enemies`. Храните каждую `unmanaged`-структуру `EnemyData` отдельной записью со стабильным строковым ключом, например `Enemy1`. Так можно создать, удалить и восстановить конкретную запись по ключу. Если приложению нужно перечислять активные сущности или сохранять их порядок, ведите отдельный список ключей.
+
+```csharp
+DragonData.GetValue<EnemyData>("Enemies", "Enemy1", spawnState);
+DragonData.RemoveValue<EnemyData>("Enemies", "Enemy1");
+DragonData.GetValue<EnemyData>("Enemies", "Enemy1", respawnState);
+```
+
+Протокол приложения с операциями по ключу может передавать данные добавленной сущности или ключ удалённой. `ReplicationScope` фиксирует набор реплицируемых полей на время сессии. Сервер кодирует изменившийся список целиком, поэтому для больших коллекций можно заранее зарегистрировать отдельные списки, например по регионам. Для динамических записей с новыми ключами предусмотрите доставку на уровне приложения.
 
 ## Сохранения и миграции
 

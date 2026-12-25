@@ -12,17 +12,25 @@ namespace Kekchpek.DragonData.Networking
     public sealed class ReplicationServer
     {
         private readonly ReplicationScope scope;
-        private readonly Func<ReplicationInput, ReplicationPatch> handler;
+        private readonly ReplicationCommandRegistry commands = new ReplicationCommandRegistry();
+        private readonly Func<ReplicationInput, ReplicationPatch> fallbackHandler;
         private readonly Dictionary<ushort, object> state;
         private readonly Dictionary<ushort, object> beforeFlush = new Dictionary<ushort, object>();
         private ulong sentRevision;
         private ulong sentThrough;
         private bool busy;
 
+        /// <summary>Creates a server with per-command handlers registered through <see cref="RegisterCommand"/>.</summary>
+        public ReplicationServer(ReplicationScope scope) : this(null, scope) { }
+
+        /// <summary>Creates a server with a fallback handler for incoming commands without a registered handler.</summary>
         public ReplicationServer(ReplicationScope scope, Func<ReplicationInput, ReplicationPatch> handler)
+            : this(handler ?? throw new ArgumentNullException(nameof(handler)), scope) { }
+
+        private ReplicationServer(Func<ReplicationInput, ReplicationPatch> fallbackHandler, ReplicationScope scope)
         {
             this.scope = scope ?? throw new ArgumentNullException(nameof(scope));
-            this.handler = handler ?? throw new ArgumentNullException(nameof(handler));
+            this.fallbackHandler = fallbackHandler;
             scope.Seal();
             state = scope.Capture();
         }
@@ -30,21 +38,79 @@ namespace Kekchpek.DragonData.Networking
         public ulong Revision { get; private set; }
         public ulong ProcessedThrough { get; private set; }
 
+        /// <summary>Registers a handler shared by incoming commands and commands initiated by the host.</summary>
+        /// <remarks>Return an authoritative patch for this scope, or null to leave its state unchanged.</remarks>
+        public void RegisterCommand(ushort commandId, Func<ReadOnlyMemory<byte>, ReplicationPatch> handler)
+        {
+            EnsureIdle();
+            commands.Register(commandId, handler);
+        }
+
         /// <summary>Processes the next input. Returns false for a duplicate or a gap.</summary>
-        /// <remarks>A null patch or a patch whose conditions fail still consumes the input sequence.</remarks>
+        /// <remarks>An unknown command with no fallback handler, a null patch or a patch whose conditions fail
+        /// still consumes the input sequence.</remarks>
         public bool Receive(ReplicationInput input)
         {
             EnsureIdle();
             if (input.Sequence <= ProcessedThrough || input.Sequence - ProcessedThrough != 1)
                 return false;
 
+            ExecuteCommandCore(input.CommandId, input.Payload, input);
+            return true;
+        }
+
+        /// <summary>Applies the latest values from this peer together, skipping stale or rejected entries.</summary>
+        /// <returns>True when at least one field accepted a newer value.</returns>
+        /// <remarks>The transport must route frames from this session's peer. Gaps are allowed.</remarks>
+        public bool ReceiveLatest(LatestFrame frame)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+            EnsureIdle();
+            busy = true;
+            var committed = false;
+            try
+            {
+                return scope.ApplyLatest(frame, () => committed = true);
+            }
+            catch (Exception error) when (committed)
+            {
+                Debug.LogException(error);
+                return true;
+            }
+            finally
+            {
+                busy = false;
+            }
+        }
+
+        /// <summary>Executes a registered command initiated by the host without consuming a peer input sequence.</summary>
+        /// <returns>True when the handler returns a patch and its conditions hold.</returns>
+        public bool ExecuteCommand(ushort commandId, ReadOnlyMemory<byte> commandPayload)
+        {
+            EnsureIdle();
+            return ExecuteCommandCore(commandId, commandPayload, null);
+        }
+
+        private bool ExecuteCommandCore(ushort commandId, ReadOnlyMemory<byte> commandPayload, ReplicationInput? input)
+        {
             busy = true;
             try
             {
-                var patch = handler(input);
-                if (patch == null || !Apply(patch, input.Sequence))
-                    ProcessedThrough = input.Sequence;
-                return true;
+                ReplicationPatch patch;
+                if (commands.TryGetHandler(commandId, out var handler))
+                    patch = handler(commandPayload);
+                else if (input.HasValue)
+                    patch = fallbackHandler?.Invoke(input.Value);
+                else
+                    throw new ArgumentException($"Command {commandId} is not registered.", nameof(commandId));
+
+                var processedThrough = input?.Sequence ?? ProcessedThrough;
+                if (patch != null && Apply(patch, processedThrough))
+                    return true;
+
+                ProcessedThrough = processedThrough;
+                return false;
             }
             finally
             {
