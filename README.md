@@ -1,6 +1,6 @@
 # DragonData
 
-DragonData stores application data in named Unity containers and provides typed handles for reading, writing, and observing values. Each entry is identified by its container name, value type, and data name. Containers also hold named `BindableList<T>` collections.
+DragonData stores application data in named Unity containers and provides typed handles for reading, writing, and observing values. Each entry is identified by its container name, value type, and data name. Containers also hold named `BindableList<T>` and `BindableStringList` collections.
 
 ## Install
 
@@ -10,7 +10,7 @@ DragonData requires Unity 6.2 or later. Run this command from your Unity project
 openupm add com.kekchpek.dragon-data
 ```
 
-You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.7.0`.
+You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.8.0`.
 
 For client/server replication over your application's transport, see the [DragonData Networking installation instructions](Networking~/README.md#install).
 
@@ -25,6 +25,11 @@ The Unity editor offers to install the Dragon Data skill to `.agents/skills/drag
 To install or refresh the skill manually, copy the core package's `SKILL_TEMPLATE.md` to `.agents/skills/dragondata/SKILL.md` in the project root.
 
 Unity offers a separate skill for the installed networking package. [Install the Dragon Data Networking skill](Networking~/README.md#install-the-dragon-data-networking-skill)
+
+## Changes in 0.8.0
+
+- Use `BindableStringList` for observable lists of strings in write batches, save slots and container snapshots. Saves that contain string lists require 0.8.0 or later. [String lists](#string-lists)
+- Networking adds server-authoritative list deltas and remote commands that run on the server. [Networking 0.3.0](Networking~/README.md#changes-in-030)
 
 ## Changes in 0.7.0
 
@@ -154,7 +159,7 @@ Stage replacements for existing values from the same environment. Stop an active
 
 The core DragonData package provides these APIs for capturing and applying state in memory.
 
-Use `DragonData.SharedEnvironment` to access the environment used by the static facade. `GetContainerRevision(name)` detects changes to a named container without enumerating its contents. `CaptureContainer(name)` creates an in-memory snapshot of its unmanaged values and lists. An absent container produces an empty snapshot. The default limit is 4 MiB. Keep snapshot producers and consumers on compatible type layouts.
+Use `DragonData.SharedEnvironment` to access the environment used by the static facade. `GetContainerRevision(name)` detects changes to a named container without enumerating its contents. `CaptureContainer(name)` creates an in-memory snapshot of its unmanaged values, unmanaged lists and string lists. An absent container produces an empty snapshot. The default limit is 4 MiB. Keep snapshot producers and consumers on compatible type layouts.
 
 `ApplyContainerSnapshots(snapshots)` validates all snapshots before replacing any entries. Existing handles and list instances keep their identity. Subscribers run after all replacements, and changed lists publish `Reset`. Use the `onApplied` overload to update integration state before notifications. These methods use the environment thread and preserve active save slots. Use the persistence API for `ISaveableObject` values.
 
@@ -239,6 +244,8 @@ batch.Set(revision, batch.Get(revision) + 1);
 batch.Commit();
 ```
 
+When a DragonData Networking client takes ownership of a [server-authoritative list](Networking~/README.md), the list becomes read-only to application code through all handles in that environment. Attempted direct writes log an error and are skipped. `PopBack()` and `batch.Edit(list)` also throw `InvalidOperationException`. Loading a save or applying a container snapshot skips protected lists and logs any attempted replacement with different contents. Receive list updates and request changes through the replication session.
+
 ### Migrating from `HyperList<T>`
 
 Replace the type name with `BindableList<T>`. `GetList<T>` keeps the same name and arguments. Read through the indexer, `GetReadOnlySpan()`, or `CopyTo()`. Use the indexer or `SetRange()` for writes that previously used `GetRef()`, `GetSpan()`, or `Buffer`. The array constructor copies its input. Obtain a fresh read-only span after changing or loading the list. Existing saves and individual list streams use the same binary format.
@@ -248,6 +255,23 @@ Replace the type name with `BindableList<T>`. `GetList<T>` keeps the same name a
 Mono can resolve saved element types dynamically. On AOT builds, call `GetList<T>` once for each persisted element type in the same environment before loading. That registration covers every list name and container for that type in the environment.
 
 Call `list.Save(stream)` and `list.Load(stream)` to write and read an individual list from the stream's current position. Both methods leave the stream open. `Load` validates the element type, layout and byte order before replacing the contents and publishing a reset. Container saves with lists require a DragonData version that supports lists, and current DragonData can read earlier container saves.
+
+### String lists
+
+Get a shared `BindableStringList` through `DragonData.GetStringList(containerName, listName)` or the equivalent environment method. Use `new BindableStringList()` for a standalone list. The string list supports the same list operations, `Bind`, the operation-specific bindings and `batch.Edit(list)`. Strings are immutable and can be replaced through the indexer.
+
+```csharp
+var names = DragonData.GetStringList("Lobby", "Names");
+names.Add("Мария");
+using (var batch = DragonData.BeginBatch())
+{
+    batch.Edit(names).Add("Akira");
+    batch.Commit();
+}
+DragonData.Save("Lobby");
+```
+
+Container saves, container snapshots and standalone `names.Save(stream)` support string lists. A slot load restores the same instance and can discover string lists before any explicit registration, including on IL2CPP. The string format distinguishes `null` from an empty string, encodes Unicode in UTF-8 and limits each encoded string to 1 MiB. Saves containing string lists require a version that supports them. Use `RegisterAuthoritativeStringList` in the Networking package to replicate the list from a server.
 
 ## Computed values
 

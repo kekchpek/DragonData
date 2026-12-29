@@ -89,6 +89,10 @@ namespace Kekchpek.DragonData
         public static BindableList<T> GetList<T>(string containerName, string listName) where T : unmanaged
             => Environment.GetList<T>(containerName, listName);
 
+        /// <summary>Gets the shared string list for this container and name, creating it empty if needed.</summary>
+        public static BindableStringList GetStringList(string containerName, string listName)
+            => Environment.GetStringList(containerName, listName);
+
         public static void SetConverter<T1, T2>(Func<T1, T2> converter) where T1 : unmanaged where T2 : unmanaged
             => Environment.SetConverter(converter);
 

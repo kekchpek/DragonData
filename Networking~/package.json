@@ -1,11 +1,11 @@
 {
   "name": "com.kekchpek.dragon-data.networking",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "displayName": "DragonData Networking",
   "description": "State replication and client prediction for DragonData over an application-provided transport.",
   "unity": "6000.2",
   "license": "MIT",
   "dependencies": {
-    "com.kekchpek.dragon-data": "0.7.0"
+    "com.kekchpek.dragon-data": "0.8.0"
   }
 }

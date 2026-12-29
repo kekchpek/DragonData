@@ -31,8 +31,7 @@ namespace Kekchpek.DragonData.Networking
         {
             this.scope = scope ?? throw new ArgumentNullException(nameof(scope));
             this.fallbackHandler = fallbackHandler;
-            scope.Seal();
-            state = scope.Capture();
+            state = scope.CaptureServerState();
         }
 
         public ulong Revision { get; private set; }
@@ -155,7 +154,8 @@ namespace Kekchpek.DragonData.Networking
                         replacements.Add(previous.Key, current);
                 }
 
-                var frame = new StateFrame(sentRevision, Revision, ProcessedThrough, false, scope.Encode(replacements));
+                var frame = new StateFrame(sentRevision, Revision, ProcessedThrough, false,
+                    scope.Encode(replacements, baseline: beforeFlush));
                 MarkSent();
                 return frame;
             }

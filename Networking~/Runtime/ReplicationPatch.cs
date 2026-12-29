@@ -39,6 +39,14 @@ namespace Kekchpek.DragonData.Networking
             return this;
         }
 
+        /// <summary>Stages replacement of a registered server-owned string list.</summary>
+        public ReplicationPatch SetStringList(ushort id, ReadOnlySpan<string> items)
+        {
+            EnsureOpen();
+            writes[id] = Scope.CopyList(id, items);
+            return this;
+        }
+
         /// <summary>Requires the given list contents, in order, before any writes are applied.</summary>
         public ReplicationPatch ExpectList<T>(ushort id, ReadOnlySpan<T> items) where T : unmanaged
         {

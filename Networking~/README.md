@@ -4,12 +4,12 @@ DragonData Networking replicates registered DragonData values and lists with gua
 
 ## Install
 
-DragonData Networking 0.2.0 requires Unity 6.2 or later and DragonData 0.7.0. To install both from Git, add these entries to `dependencies` in `Packages/manifest.json`.
+DragonData Networking 0.3.0 requires Unity 6.2 or later and DragonData 0.8.0. To install both from Git, add these entries to `dependencies` in `Packages/manifest.json`.
 
 ```json
 {
-  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.7.0",
-  "com.kekchpek.dragon-data.networking": "https://github.com/kekchpek/DragonData.git?path=/Networking~#v0.7.0"
+  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.8.0",
+  "com.kekchpek.dragon-data.networking": "https://github.com/kekchpek/DragonData.git?path=/Networking~#v0.8.0"
 }
 ```
 
@@ -27,6 +27,13 @@ The Unity editor offers to copy the networking skill into `.agents/skills/dragon
 
 To install or refresh manually, copy `SKILL_TEMPLATE.md` from the networking package root (`Networking~/SKILL_TEMPLATE.md` in the repository) to `.agents/skills/dragondata-networking/SKILL.md`.
 
+## Changes in 0.3.0
+
+- Register server-authoritative unmanaged or string lists to send changed ranges between snapshots. Clients can read and observe these lists, and only the server can update them.
+- Use `ExecuteRemoteCommand` to send a command for execution on the server without a client handler or prediction.
+
+[Server-authoritative lists and remote commands](#server-authoritative-lists-and-remote-commands)
+
 ## Changes in 0.2.0
 
 - Run registered commands through `ExecuteCommand` on the client and host. Remote commands still enter the server through `Receive`.
@@ -35,7 +42,7 @@ To install or refresh manually, copy `SKILL_TEMPLATE.md` from the networking pac
 
 ## Set up a scope for explicit prediction
 
-Create one `ReplicationScope` at each end of a session. Register the same numeric field IDs, types and codecs on each end before starting the server or client. A scope owns its registered entries for the lifetime of the session. Write reliable fields through `ReplicationPatch`. Ordinary `Mutable` and `BindableList` handles remain available for UI bindings and reads. Other entries in the environment can use the regular DragonData APIs.
+Create one `ReplicationScope` at each end of a session. Register the same numeric field IDs, types, codecs and list modes on each end before starting the server or client. A scope owns its registered entries for the lifetime of the session. Write reliable fields through `ReplicationPatch`. Use the returned handles for UI bindings and reads. Other entries in the environment can use the regular DragonData APIs.
 
 Register each command ID with `RegisterCommand(commandId, handler)` on the client and the server. Each handler receives the payload and returns a patch for its own scope or `null`. `client.ExecuteCommand(commandId, payload, nowSeconds)` runs the client handler, applies its patch locally, hands the numbered input to the transport callback, and returns its sequence number. A client handler can return `null` to submit the command without a local change. `server.Receive(input)` checks the sequence and runs the registered server handler against authoritative data.
 
@@ -101,11 +108,40 @@ Use `Expect` and `ExpectList` to record the assumptions of a forecast, including
 
 For host input, `server.ExecuteCommand(commandId, payload)` returns `true` when the handler returns a patch and all its conditions hold. `Flush()` includes resulting changes in the normal state stream with the guest's current `ProcessedThrough`. Use `server.Commit(patch)` for authoritative changes outside of commands. The constructor overload `new ReplicationServer(scope, handler)` remains available for existing code. Its handler is the fallback for incoming commands without a registered handler.
 
-### Migrate an existing integration
+## Server-authoritative lists and remote commands
+
+Use `RegisterAuthoritativeList<T>` with matching field IDs and codecs on both peers. Use separate environments for the server and client when they run in the same process. On the client, the `ReplicationClient` constructor protects the returned `BindableList<T>` against local writes, including writes through another handle to the same entry. Direct mutation attempts log an error and leave the list untouched. `PopBack` and `batch.Edit(list)` also throw `InvalidOperationException`. `Bind` and the filtered `BindAdded`, `BindRemoved` and `BindReplaced` subscriptions receive the operations applied by the server update. If a local command handler returns a prediction that writes an authoritative list, the client logs the error, skips the entire local patch and still sends the command.
+
+After installing the initial snapshot, call `client.ExecuteRemoteCommand(commandId, payload)` to send an input without running a local handler. Register its handler on the server and return `serverScope.CreatePatch().SetList(fieldId, items)` to update the list. Remote commands share the reliable input sequence and `TryFlushCommand()` retry behavior with `ExecuteCommand`.
+
+```csharp
+const ushort Inventory = 2;
+const ushort ClearInventory = 3;
+var codec = new ReplicationCodec<int>((writer, item) => writer.Write(item), reader => reader.ReadInt32());
+
+serverScope.RegisterAuthoritativeList(Inventory, "Player", "Inventory", codec);
+var inventory = clientScope.RegisterAuthoritativeList(Inventory, "Player", "Inventory", codec);
+
+var server = new ReplicationServer(serverScope);
+server.RegisterCommand(ClearInventory, payload => payload.IsEmpty
+    ? serverScope.CreatePatch().SetList<int>(Inventory, ReadOnlySpan<int>.Empty)
+    : null);
+var client = new ReplicationClient(clientScope, trySendCommand);
+
+// After delivering server.Snapshot() and applying it on the client.
+client.ExecuteRemoteCommand(ClearInventory, ReadOnlyMemory<byte>.Empty);
+// The list updates when the client applies the server's next state frame.
+```
+
+`Flush()` sends the changed range of each authoritative list as an index, a removal count and the inserted items. The range is relative to the frame's base revision. It covers from the first change to the last change, so distant edits can include items between them. The initial snapshot and resync snapshots carry complete contents. Both peers must use the authoritative list mode for that field. Use server patches for changes initiated by the game server as well.
+
+For strings, use `RegisterAuthoritativeStringList` with the same field ID on both peers. It returns a `BindableStringList` and supplies the UTF-8 codec. Use `SetStringList` in the server patch. For example, register `scope.RegisterAuthoritativeStringList(Names, "Lobby", "Names")` on each peer and write `serverScope.CreatePatch().SetStringList(Names, updatedNames)` on the server. `null`, empty strings and Unicode are supported. Each string may occupy up to 1 MiB in UTF-8. The state payload, decoded size and configured element limit still apply. The client acquires the list with `GetStringList` or keeps the handle from registration, and can send changes through `ExecuteRemoteCommand`.
+
+## Migrate an existing integration
 
 If you previously used `DragonDataNetwork.StartServer` and `ConnectAsync`, move connection setup and message delivery into your application's transport. Register the fields to replicate in both scopes and use `ExecuteCommand` to send registered commands. Install the initial state from `server.Snapshot()` with `client.Apply()`, then deliver subsequent frames in order.
 
-To migrate from the former `Predict` API, move patch construction from each call site into its registered command handler and pass the existing send operation to the `ReplicationClient` constructor. The replication message format stays the same.
+To migrate from the former `Predict` API, move patch construction from each call site into its registered command handler and pass the existing send operation to the `ReplicationClient` constructor.
 
 For in-memory snapshots of whole containers, use the [core DragonData snapshot APIs](../README.md#in-memory-container-snapshots).
 
@@ -118,11 +154,11 @@ For in-memory snapshots of whole containers, use the [core DragonData snapshot A
 
 ## Transport and scope limits for explicit prediction
 
-Run the session on the DragonData environment thread. The transport callback must queue commands for reliable ordered delivery and return `true` when it accepts the input. Avoid calling back into the client from this callback. If it returns `false`, the client keeps that input and its local patch. Call `TryFlushCommand()` from the transport pump to retry the same input. A new `ExecuteCommand` also tries to send the pending input first and throws `InvalidOperationException` if the transport still cannot accept it.
+Run the session on the DragonData environment thread. The transport callback must queue commands for reliable ordered delivery and return `true` when it accepts the input. Avoid calling back into the client from this callback. If it returns `false`, the client keeps that input and any local prediction. Call `TryFlushCommand()` from the transport pump to retry the same input. Both client command methods try to send the pending input first and throw `InvalidOperationException` if the transport still cannot accept it.
 
 Retain the server output from `Snapshot`, `Resync` and `Flush` until the transport accepts it. Send every server frame on the same response stream in generation order. A snapshot supersedes pending server changes and establishes the base for future deltas. Create fresh scopes and install a new snapshot when restarting the session.
 
-This version uses one fixed scope per client/server pair. Use distinct scopes for unrelated data and keep data that must change atomically on one stream. State messages are limited to 4 MiB and each registered list has a configurable element limit. A changed list is encoded as a complete replacement, so its work and bandwidth scale with its length. Large-world use needs transport framing or fragmentation, spatial subscriptions and incremental changes for large lists. Validate and authorize commands in the game's server handler.
+This version uses one fixed scope per client/server pair. Use distinct scopes for unrelated data and keep data that must change atomically on one stream. State messages are limited to 4 MiB and each registered list has a configurable element limit. `RegisterList` encodes a changed list as a complete replacement. `RegisterAuthoritativeList` can reduce bandwidth for sparse updates, though comparison and reconstruction can still scale with list length. Validate and authorize commands in the game's server handler.
 
 ## Latest values from client to server
 
@@ -158,7 +194,7 @@ if (frame != null)
 
 Call `FlushLatest(nowSeconds)` from the application's send loop using the same monotonic clock as `ExecuteCommand` and `TryRequestResync`. The first flush includes all latest fields. Between full refreshes, the client sends changed fields and returns `null` when it has nothing to send. Periodic full refreshes repeat the current values even if they have stopped changing. The client constructor's `latestRefreshInterval` defaults to 250 ms.
 
-The server compares sequences per field and accepts newer samples independently, even across gaps or out-of-order datagrams. `ReceiveLatest` applies accepted values in one batch and returns `true` when at least one field was accepted. This client-to-server path can start before the first reliable snapshot. Latest fields travel only in `LatestFrame`. Reliable snapshots, the prediction journal and `ProcessedThrough` keep their existing semantics, and the reliable wire format stays the same. The game controls any forwarding and presentation of the received values.
+The server compares sequences per field and accepts newer samples independently, even across gaps or out-of-order datagrams. `ReceiveLatest` applies accepted values in one batch and returns `true` when at least one field was accepted. This client-to-server path can start before the first reliable snapshot. Latest fields travel only in `LatestFrame`, with sequences independent of the reliable command stream. The game controls any forwarding and presentation of the received values.
 
 Sequence tracking belongs to the dedicated server scope for the guest session. On reconnect, create fresh client and server instances with fresh scopes, and route datagrams from the active session to its own server instance.
 

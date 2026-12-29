@@ -5,19 +5,19 @@ using System.Runtime.InteropServices;
 namespace Kekchpek.DragonData
 {
     /// <summary>Reads and edits the staged contents of a list in an open DragonData batch.</summary>
-    public sealed class BindableListEditor<T> : DragonDataBatch.IChanges where T : unmanaged
+    public sealed class BindableListEditor<T> : DragonDataBatch.IChanges
     {
         private readonly DragonDataBatch batch;
-        private readonly BindableList<T> list;
+        private readonly BindableListBase<T> list;
         private readonly int originalCount;
         private int count;
         private int peakCount;
         private List<Operation> operations;
         private T[] preparedStorage;
         private BindableListChange<T>[] notifications;
-        private BindableList<T>.DeferredNotification deferredNotification;
+        private BindableListBase<T>.DeferredNotification deferredNotification;
 
-        internal BindableListEditor(DragonDataBatch batch, BindableList<T> list)
+        internal BindableListEditor(DragonDataBatch batch, BindableListBase<T> list)
         {
             this.batch = batch;
             this.list = list;
@@ -182,7 +182,7 @@ namespace Kekchpek.DragonData
             if (!list.HasObservers)
                 return;
             notifications = new BindableListChange<T>[operations.Count];
-            deferredNotification = new BindableList<T>.DeferredNotification(notifications);
+            deferredNotification = new BindableListBase<T>.DeferredNotification(notifications);
             for (var index = 0; index < operations.Count; index++)
             {
                 var operation = operations[index];

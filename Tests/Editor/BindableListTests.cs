@@ -61,6 +61,119 @@ namespace Kekchpek.DragonData.Tests
             Assert.Throws<InvalidOperationException>(() => list.PopBack());
         }
 
+        [Test]
+        public void ProtectedListsRejectAllDirectWriteOperations()
+        {
+            var list = environment.GetList<int>("World", "items");
+            list.AddRange(new[] { 1, 2 });
+            list.ProtectFromLocalWrites();
+            var originalRevision = environment.GetContainerRevision("World");
+            var callbacks = 0;
+            list.Bind(_ => callbacks++);
+            using var stream = new MemoryStream();
+            new BindableList<int>(new[] { 9 }).Save(stream);
+            stream.Position = 0;
+
+            void ExpectRejected(Action attempt)
+            {
+                LogAssert.Expect(LogType.Error, BindableList<int>.ProtectedWriteError);
+                attempt();
+            }
+
+            ExpectRejected(() => list[0] = 9);
+            ExpectRejected(() => list.Add(9));
+            ExpectRejected(() => list.AddRange(new[] { 9 }));
+            ExpectRejected(() => list.Insert(0, 9));
+            ExpectRejected(() => list.InsertRange(0, new[] { 9 }));
+            ExpectRejected(() => list.SetRange(0, new[] { 9 }));
+            ExpectRejected(() => Assert.That(list.Remove(1), Is.False));
+            ExpectRejected(() => list.RemoveAt(0));
+            ExpectRejected(() => list.RemoveRange(0, 1));
+            ExpectRejected(() => Assert.That(list.SwapAndRemove(1), Is.False));
+            ExpectRejected(() => list.SwapAndRemoveAt(0));
+            ExpectRejected(() => list.Clear());
+            ExpectRejected(() => list.TrimEnd(0));
+            ExpectRejected(() => Assert.Throws<InvalidOperationException>(() => list.PopBack()));
+            ExpectRejected(() => list.TakeCopyFrom(new[] { 9 }));
+            ExpectRejected(() => list.Load(stream));
+
+            Assert.That(stream.Position, Is.Zero);
+            Assert.That(list.GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 1, 2 }));
+            Assert.That(environment.GetContainerRevision("World"), Is.EqualTo(originalRevision));
+            Assert.That(callbacks, Is.Zero);
+        }
+
+        [Test]
+        public void ReplicatedListBatchKeepsTheLocalWriteGuardDuringCallbacks()
+        {
+            var list = environment.GetList<int>("World", "items");
+            list.Add(1);
+            list.ProtectFromLocalWrites();
+            var notified = false;
+            list.Bind(changes =>
+            {
+                Assert.That(changes[0].Kind, Is.EqualTo(BindableListChangeKind.Add));
+                Assert.That(list.Count, Is.EqualTo(2));
+                LogAssert.Expect(LogType.Error, BindableList<int>.ProtectedWriteError);
+                list.Clear();
+                notified = true;
+            });
+
+            using var batch = environment.BeginBatch();
+            LogAssert.Expect(LogType.Error, BindableList<int>.ProtectedWriteError);
+            Assert.Throws<InvalidOperationException>(() => batch.Edit(list));
+            batch.EditReplicatedList(list).Add(2);
+            batch.Commit(() =>
+            {
+                LogAssert.Expect(LogType.Error, BindableList<int>.ProtectedWriteError);
+                list.Add(9);
+            });
+
+            Assert.That(list.GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 1, 2 }));
+            Assert.That(notified, Is.True);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ContainerRestoreSkipsProtectedListsAndUpdatesOtherEntries(bool snapshot)
+        {
+            var source = new DragonDataEnvironment(directory);
+            var incoming = source.GetList<int>("World", "items");
+            incoming.Add(9);
+            source.GetList<int>("World", "other").Add(2);
+            var list = environment.GetList<int>("World", "items");
+            var other = environment.GetList<int>("World", "other");
+            list.Add(1);
+            list.ProtectFromLocalWrites();
+            var notifications = 0;
+            list.Bind(_ => notifications++);
+
+            void Restore()
+            {
+                if (snapshot)
+                {
+                    environment.ApplyContainerSnapshots(new Dictionary<string, byte[]>
+                    {
+                        ["World"] = source.CaptureContainer("World")
+                    });
+                    return;
+                }
+
+                source.Save("World", "slot");
+                environment.Load("World", "slot");
+            }
+
+            LogAssert.Expect(LogType.Error, BindableList<int>.ProtectedWriteError);
+            Restore();
+            Assert.That(environment.GetList<int>("World", "items"), Is.SameAs(list));
+            Assert.That(list.GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 1 }));
+            Assert.That(other.GetReadOnlySpan().ToArray(), Is.EqualTo(new[] { 2 }));
+
+            incoming[0] = 1;
+            Restore();
+            Assert.That(notifications, Is.Zero);
+        }
+
         [TestCase(4)]
         [TestCase(16)]
         public void InsertingFromTheSameBufferUsesTheOriginalSpan(int capacity)

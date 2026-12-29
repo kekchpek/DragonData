@@ -8,7 +8,7 @@ namespace Kekchpek.DragonData
     {
         public const int MaximumContainerSnapshotBytes = 4 * 1024 * 1024;
 
-        /// <summary>Captures a named container's unmanaged values and lists in memory.</summary>
+        /// <summary>Captures a named container's unmanaged values, unmanaged lists and string lists in memory.</summary>
         /// <remarks>An absent container is captured as empty. Saveable objects require the persistence API.</remarks>
         public byte[] CaptureContainer(string containerName, int maximumBytes = MaximumContainerSnapshotBytes)
         {

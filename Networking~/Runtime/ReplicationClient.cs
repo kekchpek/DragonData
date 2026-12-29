@@ -63,7 +63,7 @@ namespace Kekchpek.DragonData.Networking
                 throw new ArgumentOutOfRangeException(nameof(maxPendingPayloadBytes));
             this.maxPendingPredictions = maxPendingPredictions;
             this.maxPendingPayloadBytes = maxPendingPayloadBytes;
-            scope.Seal();
+            scope.SealClient();
         }
 
         /// <summary>The number of prediction groups still in the journal.</summary>
@@ -94,23 +94,35 @@ namespace Kekchpek.DragonData.Networking
             BeginUpdate();
             try
             {
-                if (confirmed == null)
-                    throw new InvalidOperationException("Install an initial authoritative snapshot before executing commands.");
+                EnsureSnapshotInstalled();
                 if (!commands.TryGetHandler(commandId, out var handler))
                     throw new ArgumentException($"Command {commandId} is not registered.", nameof(commandId));
                 CheckTime(nowSeconds);
-                if (!TrySendUnsentCommand())
-                    throw new InvalidOperationException("The previous command is still waiting for the transport.");
 
-                var input = new ReplicationInput(checked(submittedThrough + 1), commandId, commandPayload);
+                var input = PrepareInput(commandId, commandPayload);
                 var patch = handler(input.Payload);
                 if (patch != null)
                     ApplyLocalPatch(patch, input.Sequence, nowSeconds);
 
-                submittedThrough = input.Sequence;
-                unsentCommand = input;
-                TrySendUnsentCommand();
-                return input.Sequence;
+                return SubmitInput(input);
+            }
+            finally
+            {
+                updating = false;
+            }
+        }
+
+        /// <summary>Submits a command for execution on the server after the initial snapshot is installed.</summary>
+        /// <returns>The sequence of the queued command.</returns>
+        /// <remarks>Only the server needs a handler. If the transport declines the command or throws while accepting it,
+        /// the client retains it for <see cref="TryFlushCommand"/> or the next command's handoff retry.</remarks>
+        public ulong ExecuteRemoteCommand(ushort commandId, ReadOnlyMemory<byte> commandPayload)
+        {
+            BeginUpdate();
+            try
+            {
+                EnsureSnapshotInstalled();
+                return SubmitInput(PrepareInput(commandId, commandPayload));
             }
             finally
             {
@@ -185,7 +197,7 @@ namespace Kekchpek.DragonData.Networking
                     }
                 }
 
-                var values = scope.Decode(frame.Payload, requireSnapshot: frame.IsSnapshot);
+                var values = scope.Decode(frame.Payload, requireSnapshot: frame.IsSnapshot, baseline: confirmed);
                 if (!frame.IsSnapshot && frame.Revision == Revision && values.Count != 0)
                     throw new InvalidDataException("A frame at the current revision cannot contain state changes.");
 
@@ -247,7 +259,7 @@ namespace Kekchpek.DragonData.Networking
         {
             if (!ReferenceEquals(patch.Scope, scope))
                 throw new InvalidOperationException("The command handler returned a patch for a different replication scope.");
-            if (patch.Writes.Count == 0)
+            if (patch.Writes.Count == 0 || scope.RejectPrediction(patch))
                 return;
 
             var append = !CanCompact(sequence, patch);
@@ -270,6 +282,27 @@ namespace Kekchpek.DragonData.Networking
                     pending[pending.Count - 1] = group;
                 pendingPayloadBytes = nextPayloadBytes;
             });
+        }
+
+        private void EnsureSnapshotInstalled()
+        {
+            if (confirmed == null)
+                throw new InvalidOperationException("Install an initial authoritative snapshot before executing commands.");
+        }
+
+        private ReplicationInput PrepareInput(ushort commandId, ReadOnlyMemory<byte> commandPayload)
+        {
+            if (!TrySendUnsentCommand())
+                throw new InvalidOperationException("The previous command is still waiting for the transport.");
+            return new ReplicationInput(checked(submittedThrough + 1), commandId, commandPayload);
+        }
+
+        private ulong SubmitInput(ReplicationInput input)
+        {
+            submittedThrough = input.Sequence;
+            unsentCommand = input;
+            TrySendUnsentCommand();
+            return input.Sequence;
         }
 
         private bool TrySendUnsentCommand()

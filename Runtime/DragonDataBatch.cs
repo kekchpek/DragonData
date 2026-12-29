@@ -38,13 +38,27 @@ namespace Kekchpek.DragonData
 
         /// <summary>Gets the editor for an existing list in this environment.</summary>
         /// <remarks>The editor observes staged changes and is valid until the batch closes.</remarks>
+        /// <exception cref="InvalidOperationException">The list is server-authoritative on the client.</exception>
         public BindableListEditor<T> Edit<T>(BindableList<T> list) where T : unmanaged
+            => EditList(list, replicated: false);
+
+        /// <summary>Gets the editor for an existing string list in this environment.</summary>
+        /// <remarks>The editor observes staged changes and is valid until the batch closes.</remarks>
+        /// <exception cref="InvalidOperationException">The list is server-authoritative on the client.</exception>
+        public BindableListEditor<string> Edit(BindableStringList list) => EditList(list, replicated: false);
+
+        internal BindableListEditor<T> EditReplicatedList<T>(BindableList<T> list) where T : unmanaged
+            => EditList(list, replicated: true);
+
+        internal BindableListEditor<T> EditList<T>(BindableListBase<T> list, bool replicated)
         {
             EnsureOpen();
             if (list == null)
                 throw new ArgumentNullException(nameof(list));
             if (!ReferenceEquals(list.Owner, environment))
                 throw new ArgumentException("The DragonData list must belong to this environment.", nameof(list));
+            if (!replicated)
+                list.RequireUnprotectedWrite();
 
             changes ??= new Dictionary<object, IChanges>();
             if (!changes.TryGetValue(list, out var group))

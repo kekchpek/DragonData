@@ -117,14 +117,28 @@ namespace Kekchpek.DragonData
             ValidateEntryNames(containerName, listName, nameof(listName));
             if (activeBatch != null)
             {
-                if (containers.TryGetValue(containerName, out var existing) && existing.FindList<T>(listName) is { } list)
+                if (containers.TryGetValue(containerName, out var existing) && existing.FindList(typeof(T), listName) is BindableList<T> list)
                     return list;
                 RequireDirectWrite();
             }
             var container = GetOrCreateContainer(containerName);
             listFactories ??= new Dictionary<string, Func<IBindableList>>(StringComparer.Ordinal);
             RegisterFactory(listFactories, ListFactory<T>.Name, ListFactory<T>.Create);
-            return container.GetList<T>(listName, this);
+            return (BindableList<T>)container.GetList(typeof(T), listName, this, ListFactory<T>.Create);
+        }
+
+        /// <summary>Gets the shared string list for this container and name, creating it empty if needed.</summary>
+        /// <remarks>Loading the container updates the same list instance. Strings may be null or empty.</remarks>
+        public BindableStringList GetStringList(string containerName, string listName)
+        {
+            ValidateEntryNames(containerName, listName, nameof(listName));
+            if (activeBatch != null)
+            {
+                if (containers.TryGetValue(containerName, out var existing) && existing.FindList(typeof(string), listName) is BindableStringList list)
+                    return list;
+                RequireDirectWrite();
+            }
+            return (BindableStringList)GetOrCreateContainer(containerName).GetList(typeof(string), listName, this, CreateStringList);
         }
 
         public void SetConverter<T1, T2>(Func<T1, T2> converter) where T1 : unmanaged where T2 : unmanaged
@@ -236,7 +250,6 @@ namespace Kekchpek.DragonData
             }
             if (!result.Metadata.Matches(metadata))
                 throw new InvalidDataException($"Saved metadata does not match DragonData list element type '{metadata.TypeName}'.");
-            result.Environment = this;
             return result;
         }
 
@@ -393,6 +406,8 @@ namespace Kekchpek.DragonData
                 internal static readonly bool IsSupported = IsSaveableClass(typeof(T));
             }
         }
+
+        private static readonly Func<IBindableList> CreateStringList = () => new BindableStringList();
 
         private static class ListFactory<T> where T : unmanaged
         {

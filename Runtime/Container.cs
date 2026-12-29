@@ -9,9 +9,11 @@ namespace Kekchpek.DragonData
         private const byte ValuesFormatVersion = 1;
         private const byte ListsFormatVersion = 2;
         private const byte ObjectsFormatVersion = 3;
+        private const byte StringListsFormatVersion = 4;
         private const byte ValueBlock = 1;
         private const byte ListBlock = 2;
         private const byte ObjectBlock = 3;
+        private const byte StringListBlock = 4;
         private Dictionary<Type, Subcontainer> subcontainers = new Dictionary<Type, Subcontainer>();
         private Dictionary<(Type Type, string Name), IBindableList> lists;
 
@@ -44,22 +46,23 @@ namespace Kekchpek.DragonData
             return subcontainer;
         }
 
-        internal BindableList<T> FindList<T>(string listName) where T : unmanaged
-            => lists != null && lists.TryGetValue((typeof(T), listName), out var list) ? (BindableList<T>)list : null;
+        internal IBindableList FindList(Type elementType, string listName)
+            => lists != null && lists.TryGetValue((elementType, listName), out var list) ? list : null;
 
-        internal BindableList<T> GetList<T>(string listName, DragonDataEnvironment environment) where T : unmanaged
+        internal IBindableList GetList(Type elementType, string listName, DragonDataEnvironment environment,
+            Func<IBindableList> create)
         {
             lists ??= new Dictionary<(Type Type, string Name), IBindableList>();
-            var key = (typeof(T), listName);
+            var key = (elementType, listName);
             if (!lists.TryGetValue(key, out var list))
             {
-                list = new BindableList<T>();
+                list = create();
                 list.Environment = environment;
                 list.Container = this;
                 lists.Add(key, list);
                 MarkChanged();
             }
-            return (BindableList<T>)list;
+            return list;
         }
 
         internal void Save(Stream stream) => WriteContents(stream, snapshot: false);
@@ -73,13 +76,23 @@ namespace Kekchpek.DragonData
             using var writer = new BinaryWriter(stream, Subcontainer.TextEncoding, leaveOpen: true);
             var hasLists = lists != null && lists.Count > 0;
             var version = hasLists ? ListsFormatVersion : ValuesFormatVersion;
+            if (hasLists)
+            {
+                foreach (var list in lists.Values)
+                {
+                    if (list is not BindableStringList)
+                        continue;
+                    version = StringListsFormatVersion;
+                    break;
+                }
+            }
             foreach (var subcontainer in subcontainers.Values)
             {
                 if (subcontainer is ISaveableObjectSubcontainer && subcontainer.Count > 0)
                 {
                     if (snapshot)
-                        throw new NotSupportedException("DragonData container snapshots support unmanaged values and lists.");
-                    version = ObjectsFormatVersion;
+                        throw new NotSupportedException("DragonData container snapshots support unmanaged values, unmanaged lists and string lists.");
+                    version = Math.Max(version, ObjectsFormatVersion);
                     break;
                 }
             }
@@ -107,9 +120,11 @@ namespace Kekchpek.DragonData
             {
                 foreach (var pair in lists)
                 {
-                    writer.Write(ListBlock);
+                    var isStringList = pair.Value is BindableStringList;
+                    writer.Write(isStringList ? StringListBlock : ListBlock);
                     writer.Write(pair.Key.Name);
-                    pair.Value.Metadata.Write(writer);
+                    if (!isStringList)
+                        pair.Value.Metadata.Write(writer);
                     pair.Value.Write(writer);
                 }
             }
@@ -160,7 +175,7 @@ namespace Kekchpek.DragonData
         {
             using var reader = new BinaryReader(stream, Subcontainer.TextEncoding, leaveOpen: true);
             var version = reader.ReadByte();
-            if (version != ValuesFormatVersion && version != ListsFormatVersion && (snapshot || version != ObjectsFormatVersion))
+            if (version < ValuesFormatVersion || version > StringListsFormatVersion || (snapshot && version == ObjectsFormatVersion))
                 throw new InvalidDataException("Unsupported DragonData container version.");
             if (reader.ReadByte() != (BitConverter.IsLittleEndian ? 1 : 0))
                 throw new InvalidDataException("The save byte order differs from this platform.");
@@ -172,10 +187,13 @@ namespace Kekchpek.DragonData
             while (stream.Position < stream.Length)
             {
                 var block = version == ValuesFormatVersion ? ValueBlock : reader.ReadByte();
-                if (block == ListBlock)
+                if (block == ListBlock || (block == StringListBlock && version == StringListsFormatVersion))
                 {
                     var name = reader.ReadString();
-                    var list = environment.CreateBindableList(TypeMetadata.Read(reader));
+                    IBindableList list = block == StringListBlock
+                        ? new BindableStringList()
+                        : environment.CreateBindableList(TypeMetadata.Read(reader));
+                    list.Environment = environment;
                     loadedLists ??= new Dictionary<(Type Type, string Name), IBindableList>();
                     if (!loadedLists.TryAdd((list.DataType, name), list))
                         throw new InvalidDataException($"Repeated DragonData list: '{list.DataType.FullName}/{name}'.");
@@ -185,7 +203,7 @@ namespace Kekchpek.DragonData
                 Subcontainer subcontainer;
                 if (block == ValueBlock)
                     subcontainer = environment.CreateSubcontainer(TypeMetadata.Read(reader));
-                else if (block == ObjectBlock && version == ObjectsFormatVersion)
+                else if (block == ObjectBlock && version >= ObjectsFormatVersion && !snapshot)
                     subcontainer = environment.CreateObjectSubcontainer(reader.ReadString());
                 else
                     throw new InvalidDataException("Unknown DragonData container block.");

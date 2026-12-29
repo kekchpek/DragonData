@@ -13,7 +13,7 @@ namespace Kekchpek.DragonData
     }
 
     /// <summary>A committed list operation. Its index refers to its position in the sequence of operations.</summary>
-    public readonly struct BindableListChange<T> where T : unmanaged
+    public readonly struct BindableListChange<T>
     {
         private readonly ReadOnlyMemory<T> oldItems;
         private readonly ReadOnlyMemory<T> newItems;
@@ -50,8 +50,8 @@ namespace Kekchpek.DragonData
     }
 
     /// <summary>Receives ordered operations after they have all been applied.</summary>
-    public delegate void BindableListChangeHandler<T>(ReadOnlySpan<BindableListChange<T>> changes) where T : unmanaged;
+    public delegate void BindableListChangeHandler<T>(ReadOnlySpan<BindableListChange<T>> changes);
 
     /// <summary>Receives a single operation from the committed sequence.</summary>
-    public delegate void BindableListOperationHandler<T>(BindableListChange<T> change) where T : unmanaged;
+    public delegate void BindableListOperationHandler<T>(BindableListChange<T> change);
 }
