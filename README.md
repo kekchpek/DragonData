@@ -10,7 +10,7 @@ DragonData requires Unity 6.2 or later. Run this command from your Unity project
 openupm add com.kekchpek.dragon-data
 ```
 
-You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.8.0`.
+You can also open **Window → Package Manager** in Unity, select **+ → Install package from git URL**, and enter `https://github.com/kekchpek/DragonData.git#v0.9.0`.
 
 For client/server replication over your application's transport, see the [DragonData Networking installation instructions](Networking~/README.md#install).
 
@@ -25,6 +25,10 @@ The Unity editor offers to install the Dragon Data skill to `.agents/skills/drag
 To install or refresh the skill manually, copy the core package's `SKILL_TEMPLATE.md` to `.agents/skills/dragondata/SKILL.md` in the project root.
 
 Unity offers a separate skill for the installed networking package. [Install the Dragon Data Networking skill](Networking~/README.md#install-the-dragon-data-networking-skill)
+
+## Changes in 0.9.0
+
+- Server-authoritative `BindableList<T>` and `BindableStringList` accumulate committed edits for each replication peer. [Networking 0.4.0](Networking~/README.md#changes-in-040)
 
 ## Changes in 0.8.0
 
@@ -271,7 +275,7 @@ using (var batch = DragonData.BeginBatch())
 DragonData.Save("Lobby");
 ```
 
-Container saves, container snapshots and standalone `names.Save(stream)` support string lists. A slot load restores the same instance and can discover string lists before any explicit registration, including on IL2CPP. The string format distinguishes `null` from an empty string, encodes Unicode in UTF-8 and limits each encoded string to 1 MiB. Saves containing string lists require a version that supports them. Use `RegisterAuthoritativeStringList` in the Networking package to replicate the list from a server.
+Container saves, container snapshots and standalone `names.Save(stream)` support string lists. A slot load restores the same instance and can discover string lists before any explicit registration, including on IL2CPP. The string format distinguishes `null` from an empty string, encodes Unicode in UTF-8 and limits each encoded string to 1 MiB. Saves containing string lists require a version that supports them. To replicate committed server edits through a change journal, register the list through `RegisterAuthoritativeStringList` in the Networking package.
 
 ## Computed values
 

@@ -85,6 +85,16 @@ namespace Kekchpek.DragonData.Networking
             return true;
         }
 
+        internal bool MatchesServerState(IReadOnlyDictionary<ushort, object> state)
+        {
+            if (expectations == null)
+                return true;
+            foreach (var expected in expectations)
+                if (!Scope.ServerValueEquals(expected.Key, state, expected.Value))
+                    return false;
+            return true;
+        }
+
         internal bool TryApply(Dictionary<ushort, object> candidate)
         {
             if (!Matches(candidate))

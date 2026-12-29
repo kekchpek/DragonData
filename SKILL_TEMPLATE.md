@@ -9,10 +9,10 @@ description: Подключение и использование DragonData в 
 
 Найдите пакет `com.kekchpek.dragon-data` в `Packages/manifest.json` или `Packages/com.kekchpek.dragon-data`. Для Git-зависимости точный коммит указан в `Packages/packages-lock.json`. Сверяйте примеры с README и публичным API установленного пакета. Для встроенного пакета его файлы лежат в `Packages/com.kekchpek.dragon-data`, для Git-зависимости — в каталоге пакета в `Library/PackageCache`.
 
-DragonData 0.8.0 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.8.0`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
+DragonData 0.9.0 требует Unity 6.2 или новее. Для новой установки откройте **Window → Package Manager**, выберите **+ → Install package from git URL** и укажите `https://github.com/kekchpek/DragonData.git#v0.9.0`. При ручном редактировании добавьте запись в существующий объект `dependencies` файла `Packages/manifest.json`.
 
 ```text
-"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.8.0"
+"com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.9.0"
 ```
 
 Unity предлагает установить отсутствующий скилл. Установленный `SKILL.md` сравнивается с шаблоном побайтово. При отличии **Update** заменяет его содержимым шаблона, а **Don't Ask Again** скрывает предложение для текущего содержимого шаблона. Для ручной установки скопируйте `SKILL_TEMPLATE.md` из пакета в `.agents/skills/dragondata/SKILL.md` в корне проекта.
@@ -116,7 +116,7 @@ DragonData.RemoveValue<EnemyData>("Enemies", "Enemy1");
 DragonData.GetValue<EnemyData>("Enemies", "Enemy1", respawnState);
 ```
 
-Протокол приложения с операциями по ключу может передавать данные добавленной сущности или ключ удалённой. `ReplicationScope` фиксирует набор реплицируемых полей на время сессии. Для серверных коллекций `RegisterAuthoritativeList` и `RegisterAuthoritativeStringList` передают изменившийся диапазон между снимками. `RegisterList` передаёт изменившийся список целиком и поддерживает предикт. Для динамических записей с новыми ключами предусмотрите доставку на уровне приложения.
+Протокол приложения с операциями по ключу может передавать данные добавленной сущности или ключ удалённой. `ReplicationScope` фиксирует набор реплицируемых полей на время сессии. Для коллекций, зарегистрированных через `RegisterAuthoritativeList` или `RegisterAuthoritativeStringList`, `Flush()` передаёт накопленные правки серверного списка. `RegisterList` передаёт изменившийся список целиком и поддерживает предикт. Для динамических записей с новыми ключами предусмотрите доставку на уровне приложения.
 
 ## Сохранения и миграции
 

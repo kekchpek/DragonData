@@ -4,12 +4,12 @@ DragonData Networking replicates registered DragonData values and lists with gua
 
 ## Install
 
-DragonData Networking 0.3.0 requires Unity 6.2 or later and DragonData 0.8.0. To install both from Git, add these entries to `dependencies` in `Packages/manifest.json`.
+DragonData Networking 0.4.0 requires Unity 6.2 or later and DragonData 0.9.0. To install both from Git, add these entries to `dependencies` in `Packages/manifest.json`.
 
 ```json
 {
-  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.8.0",
-  "com.kekchpek.dragon-data.networking": "https://github.com/kekchpek/DragonData.git?path=/Networking~#v0.8.0"
+  "com.kekchpek.dragon-data": "https://github.com/kekchpek/DragonData.git#v0.9.0",
+  "com.kekchpek.dragon-data.networking": "https://github.com/kekchpek/DragonData.git?path=/Networking~#v0.9.0"
 }
 ```
 
@@ -26,6 +26,12 @@ For a local checkout at `Packages/com.kekchpek.dragon-data`, Unity loads the cor
 The Unity editor offers to copy the networking skill into `.agents/skills/dragondata-networking/SKILL.md` in the project root. It offers an update when the installed file differs from the packaged template. Unity checks when the editor opens, when the networking package is installed or updated, and when it imports the template. **Install** copies the template and **Update** replaces the existing file. **Close** dismisses the prompt for this template during the current editor session. **Don't Ask Again** suppresses prompts for this template in the current project.
 
 To install or refresh manually, copy `SKILL_TEMPLATE.md` from the networking package root (`Networking~/SKILL_TEMPLATE.md` in the repository) to `.agents/skills/dragondata-networking/SKILL.md`.
+
+## Changes in 0.4.0
+
+- `Flush()` sends the ordered direct or batched edits of each server-authoritative list. Each replication peer consumes its own pending operations.
+- An insertion followed by removal of exactly the same range cancels out. Failed frame encoding keeps pending operations available for retry.
+- Frames with multiple operations on the same list require Networking 0.4.0 on both peers. [Server-authoritative lists and remote commands](#server-authoritative-lists-and-remote-commands)
 
 ## Changes in 0.3.0
 
@@ -110,22 +116,26 @@ For host input, `server.ExecuteCommand(commandId, payload)` returns `true` when 
 
 ## Server-authoritative lists and remote commands
 
-Use `RegisterAuthoritativeList<T>` with matching field IDs and codecs on both peers. Use separate environments for the server and client when they run in the same process. On the client, the `ReplicationClient` constructor protects the returned `BindableList<T>` against local writes, including writes through another handle to the same entry. Direct mutation attempts log an error and leave the list untouched. `PopBack` and `batch.Edit(list)` also throw `InvalidOperationException`. `Bind` and the filtered `BindAdded`, `BindRemoved` and `BindReplaced` subscriptions receive the operations applied by the server update. If a local command handler returns a prediction that writes an authoritative list, the client logs the error, skips the entire local patch and still sends the command.
+Use `RegisterAuthoritativeList<T>` with matching field IDs and codecs on both peers. Use separate environments for the server and client when they run in the same process. On the server, edit the returned list directly or through `batch.Edit(list)`. On the client, the `ReplicationClient` constructor protects the returned list against local writes, including writes through another handle to the same entry. Direct mutation attempts log an error and leave the list untouched. `PopBack` and `batch.Edit(list)` also throw `InvalidOperationException`. `Bind` and the filtered `BindAdded`, `BindRemoved` and `BindReplaced` subscriptions receive the operations applied by the server update. If a local command handler returns a prediction that writes an authoritative list, the client logs the error, skips the entire local patch and still sends the command.
 
-After installing the initial snapshot, call `client.ExecuteRemoteCommand(commandId, payload)` to send an input without running a local handler. Register its handler on the server and return `serverScope.CreatePatch().SetList(fieldId, items)` to update the list. Remote commands share the reliable input sequence and `TryFlushCommand()` retry behavior with `ExecuteCommand`.
+After installing the initial snapshot, call `client.ExecuteRemoteCommand(commandId, payload)` to send an input for server execution. Register its handler on the server. It can edit the authoritative list through the handle or return a `SetList` patch to replace its contents. When returning a patch with guards or other writes, use the patch for list replacement as well to apply them together. Remote commands share the reliable input sequence and `TryFlushCommand()` retry behavior with `ExecuteCommand`.
 
 ```csharp
 const ushort Inventory = 2;
 const ushort ClearInventory = 3;
 var codec = new ReplicationCodec<int>((writer, item) => writer.Write(item), reader => reader.ReadInt32());
 
-serverScope.RegisterAuthoritativeList(Inventory, "Player", "Inventory", codec);
+var serverInventory = serverScope.RegisterAuthoritativeList(Inventory, "Player", "Inventory", codec);
 var inventory = clientScope.RegisterAuthoritativeList(Inventory, "Player", "Inventory", codec);
 
 var server = new ReplicationServer(serverScope);
-server.RegisterCommand(ClearInventory, payload => payload.IsEmpty
-    ? serverScope.CreatePatch().SetList<int>(Inventory, ReadOnlySpan<int>.Empty)
-    : null);
+server.RegisterCommand(ClearInventory, payload =>
+{
+    if (!payload.IsEmpty)
+        return null;
+    serverInventory.Clear();
+    return serverScope.CreatePatch();
+});
 var client = new ReplicationClient(clientScope, trySendCommand);
 
 // After delivering server.Snapshot() and applying it on the client.
@@ -133,7 +143,9 @@ client.ExecuteRemoteCommand(ClearInventory, ReadOnlyMemory<byte>.Empty);
 // The list updates when the client applies the server's next state frame.
 ```
 
-`Flush()` sends the changed range of each authoritative list as an index, a removal count and the inserted items. The range is relative to the frame's base revision. It covers from the first change to the last change, so distant edits can include items between them. The initial snapshot and resync snapshots carry complete contents. Both peers must use the authoritative list mode for that field. Use server patches for changes initiated by the game server as well.
+After the server starts, each peer accumulates its own journal of committed operations on an authoritative list. `Flush()` sends those operations in order. An index refers to the state after the preceding operations. Removing the first item and appending another sends two operations and the appended value. An insertion followed immediately by a removal of exactly the same range cancels out. `SetList` derives one changed range from the replacement contents. Use individual list operations to preserve separate edits in the journal.
+
+A successful frame consumes the operations it covers. If encoding fails, fix the cause and retry `Flush()`. A whole-list reset or a journal that exceeds 256 operations or 4 MiB of retained data can send a full list replacement. Initial and resync snapshots carry complete contents. Update both peers before using frames with multiple operations for the same list.
 
 For strings, use `RegisterAuthoritativeStringList` with the same field ID on both peers. It returns a `BindableStringList` and supplies the UTF-8 codec. Use `SetStringList` in the server patch. For example, register `scope.RegisterAuthoritativeStringList(Names, "Lobby", "Names")` on each peer and write `serverScope.CreatePatch().SetStringList(Names, updatedNames)` on the server. `null`, empty strings and Unicode are supported. Each string may occupy up to 1 MiB in UTF-8. The state payload, decoded size and configured element limit still apply. The client acquires the list with `GetStringList` or keeps the handle from registration, and can send changes through `ExecuteRemoteCommand`.
 
@@ -158,7 +170,7 @@ Run the session on the DragonData environment thread. The transport callback mus
 
 Retain the server output from `Snapshot`, `Resync` and `Flush` until the transport accepts it. Send every server frame on the same response stream in generation order. A snapshot supersedes pending server changes and establishes the base for future deltas. Create fresh scopes and install a new snapshot when restarting the session.
 
-This version uses one fixed scope per client/server pair. Use distinct scopes for unrelated data and keep data that must change atomically on one stream. State messages are limited to 4 MiB and each registered list has a configurable element limit. `RegisterList` encodes a changed list as a complete replacement. `RegisterAuthoritativeList` can reduce bandwidth for sparse updates, though comparison and reconstruction can still scale with list length. Validate and authorize commands in the game's server handler.
+This version uses one fixed scope per client/server pair. Use distinct scopes for unrelated data and keep data that must change atomically on one stream. State messages are limited to 4 MiB and each registered list has a configurable element limit. `RegisterList` encodes a changed list as a complete replacement. `RegisterAuthoritativeList` can reduce bandwidth for sparse updates. Client application still has to shift or copy elements when indices change. Validate and authorize commands in the game's server handler.
 
 ## Latest values from client to server
 

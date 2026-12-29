@@ -197,7 +197,9 @@ namespace Kekchpek.DragonData.Networking
                     }
                 }
 
-                var values = scope.Decode(frame.Payload, requireSnapshot: frame.IsSnapshot, baseline: confirmed);
+                var listOperations = !frame.IsSnapshot && scope.HasAuthoritativeLists ? new Dictionary<ushort, object>() : null;
+                var values = scope.Decode(frame.Payload, requireSnapshot: frame.IsSnapshot, baseline: confirmed,
+                    listOperations: listOperations);
                 if (!frame.IsSnapshot && frame.Revision == Revision && values.Count != 0)
                     throw new InvalidDataException("A frame at the current revision cannot contain state changes.");
 
@@ -228,7 +230,7 @@ namespace Kekchpek.DragonData.Networking
                     ProcessedThrough = frame.ProcessedThrough;
                     if (unsentCommand.HasValue && unsentCommand.Value.Sequence <= ProcessedThrough)
                         unsentCommand = null;
-                });
+                }, listOperations);
                 return true;
             }
             finally
@@ -346,7 +348,8 @@ namespace Kekchpek.DragonData.Networking
                 values.Add(id, confirmed[id]);
         }
 
-        private void Publish(IReadOnlyDictionary<ushort, object> values, Action onApplied)
+        private void Publish(IReadOnlyDictionary<ushort, object> values, Action onApplied,
+            IReadOnlyDictionary<ushort, object> listOperations = null)
         {
             if (values == null)
             {
@@ -359,7 +362,7 @@ namespace Kekchpek.DragonData.Networking
             {
                 Dictionary<ushort, object> diff = null;
                 foreach (var pair in values)
-                    if (!scope.Equal(pair.Key, visible[pair.Key], pair.Value))
+                    if (listOperations?.ContainsKey(pair.Key) == true || !scope.Equal(pair.Key, visible[pair.Key], pair.Value))
                     {
                         diff ??= new Dictionary<ushort, object>();
                         diff.Add(pair.Key, pair.Value);
@@ -379,7 +382,7 @@ namespace Kekchpek.DragonData.Networking
                 {
                     onApplied();
                     committed = true;
-                });
+                }, listOperations);
             }
             catch (Exception exception) when (committed)
             {

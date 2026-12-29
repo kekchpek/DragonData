@@ -22,7 +22,7 @@ namespace Kekchpek.DragonData.Networking
 
     /// <summary>Maps stable network IDs to values and lists in one DragonData environment.</summary>
     /// <remarks>Register matching IDs, field types and codecs on both peers before starting a session.</remarks>
-    public sealed class ReplicationScope
+    public sealed partial class ReplicationScope
     {
         public const int MaximumPayloadBytes = 4 * 1024 * 1024;
         private const int MaximumDecodedBytes = 4 * MaximumPayloadBytes;
@@ -32,7 +32,7 @@ namespace Kekchpek.DragonData.Networking
         private readonly HashSet<(string Container, string Key, Type Type, bool IsList)> registrations =
             new HashSet<(string, string, Type, bool)>();
         private Dictionary<ushort, LatestField> latestFields;
-        private bool hasAuthoritativeLists;
+        private List<(ushort Id, Field Field)> authoritativeLists;
         private bool sealedScope;
 
         public ReplicationScope(DragonDataEnvironment environment)
@@ -71,14 +71,14 @@ namespace Kekchpek.DragonData.Networking
 
         /// <summary>Registers a server-owned list that uses incremental updates between snapshots.</summary>
         /// <remarks>Register the same mode on both peers. Creating a client protects this list from local writes.
-        /// On the server, update it through a replication patch.</remarks>
+        /// On the server, edit the list directly, in a DragonData batch or through a replication patch.</remarks>
         public BindableList<T> RegisterAuthoritativeList<T>(ushort id, string containerName, string key,
             ReplicationCodec<T> codec, int maxElements = 65536) where T : unmanaged
             => RegisterList(id, containerName, key, codec, maxElements, authoritative: true);
 
         /// <summary>Registers a server-owned string list with built-in UTF-8 encoding and incremental updates.</summary>
         /// <remarks>Register this list on both peers. The client protects it from local writes.
-        /// Update the server list through <see cref="ReplicationPatch.SetStringList"/>.</remarks>
+        /// On the server, edit the list directly, in a DragonData batch or through a replication patch.</remarks>
         public BindableStringList RegisterAuthoritativeStringList(ushort id, string containerName, string key,
             int maxElements = 65536)
         {
@@ -91,7 +91,7 @@ namespace Kekchpek.DragonData.Networking
             field.CheckLength(handle.Count);
             fields.Add(id, field);
             registrations.Add(address);
-            hasAuthoritativeLists = true;
+            (authoritativeLists ??= new List<(ushort, Field)>()).Add((id, field));
             return handle;
         }
 
@@ -106,27 +106,30 @@ namespace Kekchpek.DragonData.Networking
             field.CheckLength(handle.Count);
             fields.Add(id, field);
             registrations.Add(address);
-            hasAuthoritativeLists |= authoritative;
+            if (authoritative)
+                (authoritativeLists ??= new List<(ushort, Field)>()).Add((id, field));
             return handle;
         }
 
         /// <summary>Creates a group of conditional writes for this scope.</summary>
         public ReplicationPatch CreatePatch() => new ReplicationPatch(this);
 
+        internal bool HasAuthoritativeLists => authoritativeLists != null;
+
         internal void SealClient()
         {
-            if (hasAuthoritativeLists && environment.HasActiveBatch)
+            if (HasAuthoritativeLists && environment.HasActiveBatch)
                 throw new InvalidOperationException("Close the active DragonData batch before starting an authoritative list client.");
             EnsureUnsealed();
             sealedScope = true;
-            if (hasAuthoritativeLists)
-                foreach (var field in fields.Values)
-                    field.ProtectClientWrites();
+            if (HasAuthoritativeLists)
+                foreach (var entry in authoritativeLists)
+                    entry.Field.ProtectClientWrites();
         }
 
         internal bool RejectPrediction(ReplicationPatch patch)
         {
-            if (!hasAuthoritativeLists)
+            if (!HasAuthoritativeLists)
                 return false;
             foreach (var id in patch.Writes.Keys)
             {
@@ -141,18 +144,73 @@ namespace Kekchpek.DragonData.Networking
         internal Dictionary<ushort, object> CaptureServerState()
         {
             EnsureUnsealed();
-            var state = new Dictionary<ushort, object>(fields.Count);
+            var state = new Dictionary<ushort, object>(fields.Count - (authoritativeLists?.Count ?? 0));
             foreach (var field in fields)
-                state.Add(field.Key, field.Value.Capture());
+            {
+                var value = field.Value.Capture();
+                if (!field.Value.IsAuthoritativeList)
+                    state.Add(field.Key, value);
+            }
+            if (HasAuthoritativeLists)
+                foreach (var entry in authoritativeLists)
+                    entry.Field.StartJournal();
             sealedScope = true;
             return state;
         }
 
-        internal void Apply(IReadOnlyDictionary<ushort, object> values, Action onApplied)
+        internal Dictionary<ushort, object> CaptureDeltas()
+        {
+            if (!HasAuthoritativeLists)
+                return null;
+
+            Dictionary<ushort, object> updates = null;
+            foreach (var entry in authoritativeLists)
+            {
+                var delta = entry.Field.CaptureDelta();
+                if (delta != null)
+                    (updates ??= new Dictionary<ushort, object>()).Add(entry.Id, delta);
+            }
+            return updates;
+        }
+
+        internal Dictionary<ushort, object> CaptureSnapshot(Dictionary<ushort, object> state,
+            out Dictionary<ushort, object> updates, out bool hasListChanges)
+        {
+            updates = null;
+            hasListChanges = false;
+            if (!HasAuthoritativeLists)
+                return state;
+
+            var snapshot = new Dictionary<ushort, object>(state);
+            updates = new Dictionary<ushort, object>(authoritativeLists.Count);
+            foreach (var entry in authoritativeLists)
+            {
+                hasListChanges |= entry.Field.HasPendingDelta;
+                snapshot.Add(entry.Id, entry.Field.CaptureForSnapshot(out var captured));
+                updates.Add(entry.Id, captured);
+            }
+            return snapshot;
+        }
+
+        internal void ConsumeDeltas(IReadOnlyDictionary<ushort, object> updates)
+        {
+            if (updates != null)
+                foreach (var entry in updates)
+                    GetField(entry.Key).ConsumeDelta(entry.Value);
+        }
+
+        internal void Apply(IReadOnlyDictionary<ushort, object> values, Action onApplied,
+            IReadOnlyDictionary<ushort, object> listOperations = null)
         {
             using var batch = environment.BeginBatch();
             foreach (var value in values)
-                GetField(value.Key).Stage(batch, value.Value);
+            {
+                var field = GetField(value.Key);
+                if (listOperations != null && listOperations.TryGetValue(value.Key, out var changes))
+                    field.StageDelta(batch, changes);
+                else
+                    field.Stage(batch, value.Value);
+            }
             batch.Commit(onApplied);
         }
 
@@ -218,6 +276,14 @@ namespace Kekchpek.DragonData.Networking
         internal bool Equal(ushort id, object left, object right)
             => ReferenceEquals(left, right) || GetField(id).Equal(left, right);
 
+        internal bool ServerValueEquals(ushort id, IReadOnlyDictionary<ushort, object> state, object expected)
+        {
+            var field = GetField(id);
+            if (field.IsAuthoritativeList)
+                return field.CurrentEquals(expected);
+            return state.TryGetValue(id, out var current) && (ReferenceEquals(current, expected) || field.Equal(current, expected));
+        }
+
         internal bool IsScalar(ushort id) => !GetField(id).IsList;
 
         internal long MeasurePayload(IReadOnlyDictionary<ushort, object> values)
@@ -242,29 +308,36 @@ namespace Kekchpek.DragonData.Networking
         }
 
         internal byte[] Encode(IReadOnlyDictionary<ushort, object> values, bool latest = false,
-            IReadOnlyDictionary<ushort, object> baseline = null)
+            IReadOnlyDictionary<ushort, object> journal = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream);
-            writer.Write(values.Count);
+            writer.Write(values.Count + (journal?.Count ?? 0));
             var remainingBytes = MaximumDecodedBytes;
             foreach (var value in values)
             {
                 var field = GetField(value.Key, latest);
                 field.Charge(ref remainingBytes, value.Value);
                 writer.Write(value.Key);
-                if (field.IsAuthoritativeList && baseline != null)
-                    field.WriteDelta(writer, baseline[value.Key], value.Value);
-                else
-                    field.Write(writer, value.Value);
+                field.Write(writer, value.Value);
                 if (stream.Length > MaximumPayloadBytes)
                     throw new InvalidDataException("Replication payload exceeds the configured limit.");
+            }
+            if (journal != null)
+            {
+                foreach (var update in journal)
+                {
+                    writer.Write(update.Key);
+                    GetField(update.Key).WriteJournalDelta(writer, update.Value, ref remainingBytes);
+                    if (stream.Length > MaximumPayloadBytes)
+                        throw new InvalidDataException("Replication payload exceeds the configured limit.");
+                }
             }
             return stream.ToArray();
         }
 
         internal Dictionary<ushort, object> Decode(ReadOnlyMemory<byte> payload, bool requireSnapshot, bool latest = false,
-            IReadOnlyDictionary<ushort, object> baseline = null)
+            IReadOnlyDictionary<ushort, object> baseline = null, Dictionary<ushort, object> listOperations = null)
         {
             if (payload.Length < sizeof(int) || payload.Length > MaximumPayloadBytes)
                 throw new InvalidDataException("Invalid replication payload length.");
@@ -286,10 +359,16 @@ namespace Kekchpek.DragonData.Networking
                 var field = FindField(id, latest);
                 if (field == null || state.ContainsKey(id))
                     throw new InvalidDataException($"Unknown or repeated replicated field {id}.");
-                var value = !requireSnapshot && field.IsAuthoritativeList
-                    ? field.ReadDelta(reader, baseline[id], ref remainingBytes)
-                    : field.Read(reader, ref remainingBytes);
-                state.Add(id, value);
+                if (!requireSnapshot && field.IsAuthoritativeList)
+                {
+                    state.Add(id, field.ReadDelta(reader, baseline[id], ref remainingBytes, out var changes));
+                    if (changes != null)
+                        listOperations?.Add(id, changes);
+                }
+                else
+                {
+                    state.Add(id, field.Read(reader, ref remainingBytes));
+                }
             }
             if (stream.Position != stream.Length)
                 throw new InvalidDataException("Replication payload contains trailing bytes.");
@@ -366,17 +445,23 @@ namespace Kekchpek.DragonData.Networking
         {
             internal abstract bool IsList { get; }
             internal virtual bool IsAuthoritativeList => false;
+            internal virtual bool HasPendingDelta => false;
             internal virtual void ProtectClientWrites() { }
+            internal virtual void StartJournal() => throw new NotSupportedException();
+            internal virtual object CaptureDelta() => throw new NotSupportedException();
+            internal virtual object CaptureForSnapshot(out object pendingDelta) => throw new NotSupportedException();
+            internal virtual void ConsumeDelta(object delta) => throw new NotSupportedException();
             internal abstract object Capture();
             internal abstract bool Equal(object left, object right);
             internal virtual bool CurrentEquals(object value) => Equal(Capture(), value);
             internal abstract void Stage(DragonDataBatch batch, object value);
+            internal virtual void StageDelta(DragonDataBatch batch, object changes) => throw new NotSupportedException();
             internal abstract long MeasurePayload(object value);
             internal abstract void Write(BinaryWriter writer, object value);
             internal abstract object Read(BinaryReader reader, ref int remainingBytes);
-            internal virtual void WriteDelta(BinaryWriter writer, object previous, object value)
+            internal virtual void WriteJournalDelta(BinaryWriter writer, object delta, ref int remainingBytes)
                 => throw new NotSupportedException();
-            internal virtual object ReadDelta(BinaryReader reader, object previous, ref int remainingBytes)
+            internal virtual object ReadDelta(BinaryReader reader, object previous, ref int remainingBytes, out object changes)
                 => throw new NotSupportedException();
 
             internal void Charge(ref int remainingBytes, object value)
@@ -423,235 +508,6 @@ namespace Kekchpek.DragonData.Networking
             {
                 ChargeBytes<T>(1, ref remainingBytes);
                 return codec.Read(reader);
-            }
-        }
-
-        private abstract class ListField<T> : Field
-        {
-            private readonly BindableListBase<T> handle;
-            private readonly int maxElements;
-            private readonly bool authoritative;
-            private readonly int slotSize;
-            private readonly int deltaMarker;
-            private readonly int? snapshotMarker;
-            private bool protectedClient;
-
-            protected ListField(BindableListBase<T> handle, int maxElements, bool authoritative, int slotSize,
-                int deltaMarker, int? snapshotMarker = null)
-            {
-                this.handle = handle;
-                this.maxElements = maxElements;
-                this.authoritative = authoritative;
-                this.slotSize = slotSize;
-                this.deltaMarker = deltaMarker;
-                this.snapshotMarker = snapshotMarker;
-            }
-
-            internal override bool IsList => true;
-            internal override bool IsAuthoritativeList => authoritative;
-
-            internal override void ProtectClientWrites()
-            {
-                if (!authoritative)
-                    return;
-                handle.ProtectFromLocalWrites();
-                protectedClient = true;
-            }
-
-            internal override object Capture()
-                => Copy(handle.GetReadOnlySpan());
-
-            internal T[] Copy(ReadOnlySpan<T> items)
-            {
-                CheckLength(items.Length);
-                ValidateElements(items);
-                return items.ToArray();
-            }
-
-            internal override bool Equal(object left, object right)
-            {
-                var previous = (T[])left;
-                var next = (T[])right;
-                if (previous.Length != next.Length)
-                    return false;
-                var comparer = EqualityComparer<T>.Default;
-                for (var index = 0; index < previous.Length; index++)
-                    if (!comparer.Equals(previous[index], next[index]))
-                        return false;
-                return true;
-            }
-
-            internal override void Stage(DragonDataBatch batch, object value)
-            {
-                var items = (T[])value;
-                if (!authoritative)
-                {
-                    if (!handle.ContentEquals(items))
-                        batch.EditList(handle, replicated: false).TakeCopyFrom(items);
-                    return;
-                }
-
-                var (index, removed, inserted) = FindSplice(handle.GetReadOnlySpan(), items);
-                if (removed == 0 && inserted == 0)
-                    return;
-                var edit = batch.EditList(handle, replicated: protectedClient);
-                var replaced = Math.Min(removed, inserted);
-                if (replaced != 0)
-                    edit.SetRange(index, items.AsSpan(index, replaced));
-                if (removed > replaced)
-                    edit.RemoveRange(index + replaced, removed - replaced);
-                if (inserted > replaced)
-                    edit.InsertRange(index + replaced, items.AsSpan(index + replaced, inserted - replaced));
-            }
-
-            internal override long MeasurePayload(object value)
-            {
-                var items = (T[])value;
-                return (long)items.Length * slotSize + MeasureElements(items);
-            }
-
-            internal override void Write(BinaryWriter writer, object value)
-            {
-                var items = (T[])value;
-                if (snapshotMarker.HasValue)
-                    writer.Write(snapshotMarker.Value);
-                writer.Write(items.Length);
-                WriteElements(writer, items);
-            }
-
-            internal override object Read(BinaryReader reader, ref int remainingBytes)
-            {
-                if (snapshotMarker.HasValue && reader.ReadInt32() != snapshotMarker.Value)
-                    throw new InvalidDataException("Invalid replicated list snapshot kind.");
-                var count = reader.ReadInt32();
-                if (count < 0 || count > maxElements)
-                    throw new InvalidDataException("Replicated list exceeds its element limit.");
-                ChargeBytes((long)count * slotSize, ref remainingBytes);
-                var items = count == 0 ? Array.Empty<T>() : new T[count];
-                ReadElements(reader, items, ref remainingBytes);
-                return items;
-            }
-
-            internal override void WriteDelta(BinaryWriter writer, object previous, object value)
-            {
-                var items = (T[])value;
-                var (index, removed, inserted) = FindSplice((T[])previous, items);
-                writer.Write(deltaMarker);
-                writer.Write(index);
-                writer.Write(removed);
-                writer.Write(inserted);
-                WriteElements(writer, items.AsSpan(index, inserted));
-            }
-
-            internal override object ReadDelta(BinaryReader reader, object previous, ref int remainingBytes)
-            {
-                var baseline = (T[])previous;
-                if (reader.ReadInt32() != deltaMarker)
-                    throw new InvalidDataException("Invalid server-authoritative list update kind.");
-                var index = reader.ReadInt32();
-                var removed = reader.ReadInt32();
-                var inserted = reader.ReadInt32();
-                var length = (long)baseline.Length - removed + inserted;
-                if (index < 0 || index > baseline.Length || removed < 0 || removed > baseline.Length - index ||
-                    inserted < 0 || length > maxElements || (removed == 0 && inserted == 0))
-                    throw new InvalidDataException("Invalid server-authoritative list update range.");
-
-                var count = (int)length;
-                var prefix = baseline.AsSpan(0, index);
-                var suffix = baseline.AsSpan(index + removed);
-                ChargeBytes((long)count * slotSize + MeasureElements(prefix) + MeasureElements(suffix), ref remainingBytes);
-                var result = count == 0 ? Array.Empty<T>() : new T[count];
-                prefix.CopyTo(result);
-                ReadElements(reader, result.AsSpan(index, inserted), ref remainingBytes);
-                suffix.CopyTo(result.AsSpan(index + inserted));
-                return result;
-            }
-
-            private static (int Index, int Removed, int Inserted) FindSplice(ReadOnlySpan<T> previous, ReadOnlySpan<T> next)
-            {
-                var comparer = EqualityComparer<T>.Default;
-                var sharedLength = Math.Min(previous.Length, next.Length);
-                var start = 0;
-                while (start < sharedLength && comparer.Equals(previous[start], next[start]))
-                    start++;
-
-                var previousEnd = previous.Length;
-                var nextEnd = next.Length;
-                while (previousEnd > start && nextEnd > start && comparer.Equals(previous[previousEnd - 1], next[nextEnd - 1]))
-                {
-                    previousEnd--;
-                    nextEnd--;
-                }
-                return (start, previousEnd - start, nextEnd - start);
-            }
-
-            internal void CheckLength(int count)
-            {
-                if (count > maxElements)
-                    throw new ArgumentOutOfRangeException(nameof(count), "Replicated list exceeds its element limit.");
-            }
-
-            protected virtual void ValidateElements(ReadOnlySpan<T> items) { }
-            protected virtual long MeasureElements(ReadOnlySpan<T> items) => 0;
-            protected abstract void ReadElements(BinaryReader reader, Span<T> items, ref int remainingBytes);
-            protected abstract void WriteElements(BinaryWriter writer, ReadOnlySpan<T> items);
-        }
-
-        private sealed class UnmanagedListField<T> : ListField<T> where T : unmanaged
-        {
-            private readonly ReplicationCodec<T> codec;
-
-            internal UnmanagedListField(BindableList<T> handle, ReplicationCodec<T> codec, int maxElements, bool authoritative)
-                : base(handle, maxElements, authoritative, ElementSize<T>.Bytes, deltaMarker: -1)
-                => this.codec = codec;
-
-            protected override void ReadElements(BinaryReader reader, Span<T> items, ref int remainingBytes)
-            {
-                for (var index = 0; index < items.Length; index++)
-                    items[index] = codec.Read(reader);
-            }
-
-            protected override void WriteElements(BinaryWriter writer, ReadOnlySpan<T> items)
-            {
-                foreach (var value in items)
-                    codec.Write(writer, value);
-            }
-        }
-
-        private sealed class StringListField : ListField<string>
-        {
-            internal StringListField(BindableStringList handle, int maxElements)
-                : base(handle, maxElements, authoritative: true, slotSize: IntPtr.Size, deltaMarker: -3, snapshotMarker: -2) { }
-
-            protected override void ValidateElements(ReadOnlySpan<string> items)
-            {
-                var remainingBytes = MaximumDecodedBytes;
-                ChargeBytes((long)items.Length * IntPtr.Size, ref remainingBytes);
-                foreach (var value in items)
-                {
-                    StringListEncoding.Validate(value);
-                    ChargeBytes(StringListEncoding.GetDecodedSize(value), ref remainingBytes);
-                }
-            }
-
-            protected override long MeasureElements(ReadOnlySpan<string> items)
-            {
-                long bytes = 0;
-                foreach (var value in items)
-                    bytes += StringListEncoding.GetDecodedSize(value);
-                return bytes;
-            }
-
-            protected override void ReadElements(BinaryReader reader, Span<string> items, ref int remainingBytes)
-            {
-                for (var index = 0; index < items.Length; index++)
-                    items[index] = StringListEncoding.Read(reader, ref remainingBytes);
-            }
-
-            protected override void WriteElements(BinaryWriter writer, ReadOnlySpan<string> items)
-            {
-                foreach (var value in items)
-                    StringListEncoding.Write(writer, value);
             }
         }
     }

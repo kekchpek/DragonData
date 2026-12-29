@@ -6,8 +6,7 @@ namespace Kekchpek.DragonData.Networking
 {
     /// <summary>Produces authoritative updates for one registered scope and one peer.</summary>
     /// <remarks>
-    /// Use the server on the scope's environment thread. Route authority writes through this instance and send every
-    /// returned frame in order on the same reliable stream.
+    /// Use the server on the scope's environment thread and send every returned frame in order on the same reliable stream.
     /// </remarks>
     public sealed class ReplicationServer
     {
@@ -135,17 +134,18 @@ namespace Kekchpek.DragonData.Networking
             }
         }
 
-        /// <summary>Produces accumulated replacements and the input cutoff since the last frame.</summary>
+        /// <summary>Produces accumulated replacements, server list operations and the input cutoff since the last frame.</summary>
         /// <returns>The next frame, or null if neither the state nor the cutoff advanced.</returns>
         public StateFrame Flush()
         {
             EnsureIdle();
-            if (Revision == sentRevision && ProcessedThrough == sentThrough)
-                return null;
-
             busy = true;
             try
             {
+                var journal = scope.CaptureDeltas();
+                if (journal == null && Revision == sentRevision && ProcessedThrough == sentThrough)
+                    return null;
+
                 var replacements = new Dictionary<ushort, object>(beforeFlush.Count);
                 foreach (var previous in beforeFlush)
                 {
@@ -154,9 +154,10 @@ namespace Kekchpek.DragonData.Networking
                         replacements.Add(previous.Key, current);
                 }
 
-                var frame = new StateFrame(sentRevision, Revision, ProcessedThrough, false,
-                    scope.Encode(replacements, baseline: beforeFlush));
-                MarkSent();
+                var revision = GetFrameRevision(journal != null);
+                var frame = new StateFrame(sentRevision, revision, ProcessedThrough, false,
+                    scope.Encode(replacements, journal: journal));
+                MarkSent(revision, journal);
                 return frame;
             }
             finally
@@ -172,8 +173,10 @@ namespace Kekchpek.DragonData.Networking
             busy = true;
             try
             {
-                var frame = new StateFrame(0, Revision, ProcessedThrough, true, scope.Encode(state));
-                MarkSent();
+                var snapshot = scope.CaptureSnapshot(state, out var journal, out var hasListChanges);
+                var revision = GetFrameRevision(hasListChanges);
+                var frame = new StateFrame(0, revision, ProcessedThrough, true, scope.Encode(snapshot));
+                MarkSent(revision, journal);
                 return frame;
             }
             finally
@@ -191,16 +194,19 @@ namespace Kekchpek.DragonData.Networking
             if (!ReferenceEquals(patch.Scope, scope))
                 throw new ArgumentException("The replication patch belongs to a different scope.", nameof(patch));
             patch.Seal();
-            if (!patch.Matches(state))
+            if (!patch.MatchesServerState(state))
                 return false;
 
             Dictionary<ushort, object> changed = null;
+            var replacements = 0;
             foreach (var write in patch.Writes)
             {
-                if (!scope.Equal(write.Key, state[write.Key], write.Value))
+                if (!scope.ServerValueEquals(write.Key, state, write.Value))
                 {
                     changed ??= new Dictionary<ushort, object>();
                     changed.Add(write.Key, write.Value);
+                    if (state.ContainsKey(write.Key))
+                        replacements++;
                 }
             }
             if (changed == null)
@@ -211,7 +217,7 @@ namespace Kekchpek.DragonData.Networking
 
             var nextRevision = checked(Revision + 1);
             // Reserve the journal slots before applying the live batch.
-            beforeFlush.EnsureCapacity(checked(beforeFlush.Count + changed.Count));
+            beforeFlush.EnsureCapacity(checked(beforeFlush.Count + replacements));
             var committed = false;
             try
             {
@@ -219,7 +225,9 @@ namespace Kekchpek.DragonData.Networking
                 {
                     foreach (var write in changed)
                     {
-                        beforeFlush.TryAdd(write.Key, state[write.Key]);
+                        if (!state.TryGetValue(write.Key, out var previous))
+                            continue;
+                        beforeFlush.TryAdd(write.Key, previous);
                         state[write.Key] = write.Value;
                     }
                     Revision = nextRevision;
@@ -234,9 +242,13 @@ namespace Kekchpek.DragonData.Networking
             return true;
         }
 
-        private void MarkSent()
+        private ulong GetFrameRevision(bool hasListChanges)
+            => hasListChanges && Revision == sentRevision ? checked(Revision + 1) : Revision;
+
+        private void MarkSent(ulong revision, IReadOnlyDictionary<ushort, object> journal)
         {
-            sentRevision = Revision;
+            scope.ConsumeDeltas(journal);
+            Revision = sentRevision = revision;
             sentThrough = ProcessedThrough;
             beforeFlush.Clear();
         }
